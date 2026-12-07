@@ -145,6 +145,12 @@ turn operations on or off only as the revision text asks.
 The `AiProvider` interface (`health()`, `generateStructured()`) is deliberately small, so Ollama or
 the OpenAI API can be added as new providers without changing the pipeline.
 
+## Graphics coordinates
+
+A graphic is a list of elements. `x`, `y`, `w` and `h` are fractions of the parent box, and the root parent is the frame. Rotation and scale happen around the element center. Paths use a 0–100 viewBox stretched onto that element, and motion samples the same stretched length. A `link` can attach a label, connect two anchors, or follow a path. The engine resolves those relationships. An invalid link is not drawn.
+
+The model sends compact `nodes` (`kind`, `style`, `data`, `motion`). `ingestPlan` compiles them into elements. Plans that already contain `elements` render as before.
+
 ## Rendering
 
 The composition (`motion-library/src/composition.tsx`) receives the `Timeline` (version 2) as

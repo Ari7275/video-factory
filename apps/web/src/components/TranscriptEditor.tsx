@@ -81,6 +81,22 @@ export function TranscriptEditor({ projectId, versionId, canRerender }: { projec
       </CardHeader>
       <CardContent>
         {error ? <ErrorBanner title="Could not save the transcript" message={error} /> : null}
+        {(q.data.data.corrections ?? []).filter((c) => c.status !== 'applied').length ? (
+          <div className="mb-3 flex flex-col gap-2">
+            {(q.data.data.corrections ?? []).filter((c) => c.status !== 'applied').map((c) => (
+              <div key={c.id} className="flex flex-wrap items-center gap-2 rounded-md border border-border px-3 py-2 text-sm">
+                <Badge tone={c.status === 'pending' ? 'warning' : 'neutral'}>{c.status}</Badge>
+                <span dir="auto">{c.expected ?? '…'} → {c.replacement.join(' ') || '…'}</span>
+                <span className="text-muted-foreground">{c.detail}</span>
+                {c.status === 'pending' && c.displayWord !== null && c.replacement[0] ? (
+                  <Button size="sm" variant="secondary" onClick={() => setEdits(new Map(edits).set(c.displayWord as number, c.replacement.join(' ')))}>
+                    Apply
+                  </Button>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        ) : null}
         <div className="flex max-h-[60vh] flex-col gap-3 overflow-y-auto pr-2">
           {q.data.data.segments.map((seg) => (
             <div key={seg.startWord} className="flex gap-3">

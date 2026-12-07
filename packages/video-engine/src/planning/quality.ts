@@ -1,4 +1,4 @@
-export type QualityState = 'processing' | 'passed' | 'unavailable' | 'unresolved' | 'repair_failed' | 'failed';
+export type QualityState = 'processing' | 'passed' | 'unavailable' | 'unresolved' | 'repair_failed' | 'failed' | 'verified' | 'unverified';
 
 const LABELS: Record<QualityState, string> = {
   processing: 'Processing',
@@ -7,6 +7,8 @@ const LABELS: Record<QualityState, string> = {
   unresolved: 'Render completed with unresolved quality issues',
   repair_failed: 'Render completed, repair failed',
   failed: 'Processing failed',
+  verified: 'Repaired and verified',
+  unverified: 'Repaired but not reverified',
 };
 
 export function qualityLabel(state: QualityState): string {
@@ -27,6 +29,8 @@ export function resolveQualityState(input: {
   repairAttempted: boolean;
   repairApplied: boolean;
   repairFailed: boolean;
+  /** True when a targeted check confirmed the repair. Null when that check did not run. */
+  verified?: boolean | null;
   coverageComplete: boolean;
   graphicCount: number;
 }): { state: QualityState; label: string } {
@@ -36,6 +40,11 @@ export function resolveQualityState(input: {
   }
   if (!input.reviewEnabled || input.skipped) return { state: 'unavailable', label: LABELS.unavailable };
   if (input.repairFailed && input.blockingFindings > 0) return { state: 'repair_failed', label: LABELS.repair_failed };
+  if (input.repairApplied && input.verified === true && input.blockingFindings === 0 && input.compliant !== false) {
+    return { state: 'verified', label: LABELS.verified };
+  }
+  if (input.repairApplied && input.verified === false) return { state: 'unresolved', label: LABELS.unresolved };
+  if (input.repairApplied && input.verified == null) return { state: 'unverified', label: LABELS.unverified };
   const visuallyIncomplete = input.graphicCount > 0 && !input.coverageComplete;
   if (input.blockingFindings > 0 || input.compliant === false || visuallyIncomplete) {
     return { state: 'unresolved', label: LABELS.unresolved };

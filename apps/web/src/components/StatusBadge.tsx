@@ -12,6 +12,8 @@ const MAP: Record<string, { tone: 'neutral' | 'success' | 'warning' | 'danger' |
   unavailable: { tone: 'warning', label: 'Review unavailable' },
   unresolved: { tone: 'warning', label: 'Quality issues' },
   repair_failed: { tone: 'danger', label: 'Repair failed' },
+  verified: { tone: 'success', label: 'Repaired and verified' },
+  unverified: { tone: 'warning', label: 'Repaired, not reverified' },
   succeeded: { tone: 'success', label: 'Done' },
   cached: { tone: 'success', label: 'Cached' },
   failed: { tone: 'danger', label: 'Failed' },

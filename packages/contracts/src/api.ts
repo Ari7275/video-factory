@@ -113,7 +113,7 @@ export interface StageDto {
   summary: string | null;
 }
 
-export type QualityState = 'processing' | 'passed' | 'unavailable' | 'unresolved' | 'repair_failed' | 'failed';
+export type QualityState = 'processing' | 'passed' | 'unavailable' | 'unresolved' | 'repair_failed' | 'failed' | 'verified' | 'unverified';
 
 export interface JobQualityDto {
   state: QualityState;

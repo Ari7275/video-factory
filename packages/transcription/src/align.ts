@@ -155,6 +155,8 @@ export function scriptCorrectionPatches(transcript: TranscriptData, script: stri
       text: [candidate],
       confidence: sim >= 0.8 ? 'high' : 'uncertain',
       reason: 'Aligned with the supplied script',
+      expected: transcript.words[i].text,
+      source: 'script',
     });
   }
   return patches;

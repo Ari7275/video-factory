@@ -1,4 +1,4 @@
-import { sampleTrack, type Graphic, type GraphicElement } from '@vf/contracts';
+import { resolveElements, sampleTrack, type Graphic, type GraphicElement } from '@vf/contracts';
 
 export interface SafeRect {
   x: number;
@@ -52,24 +52,12 @@ interface Box {
   h: number;
 }
 
-function placed(el: GraphicElement, parent: Box, t: number): Box {
-  const x = sampleTrack(el.tracks, 'x', t, el.x);
-  const y = sampleTrack(el.tracks, 'y', t, el.y);
-  const w = Math.max(0, sampleTrack(el.tracks, 'w', t, el.w));
-  const h = Math.max(0, sampleTrack(el.tracks, 'h', t, el.h));
-  const scale = sampleTrack(el.tracks, 'scale', t, 1);
-  const cx = parent.x + (x + w / 2) * parent.w;
-  const cy = parent.y + (y + h / 2) * parent.h;
-  const bw = w * parent.w * Math.abs(scale);
-  const bh = h * parent.h * Math.abs(scale);
-  return { x: cx - bw / 2, y: cy - bh / 2, w: bw, h: bh };
-}
-
-/** Frame box of an element at animation time t (0..1), including parent groups and motion tracks. */
+/** Frame box of an element at animation time t (0..1), including parent groups, motion and links. */
 export function elementFrameBox(el: GraphicElement, elements: GraphicElement[], t: number): Box {
-  const parent = el.parent ? elements.find((e) => e.id === el.parent) : undefined;
-  const parentBox = parent ? elementFrameBox(parent, elements, t) : { x: 0, y: 0, w: 1, h: 1 };
-  return placed(el, parentBox, t);
+  const all = elements.some((e) => e.id === el.id) ? elements : [el, ...elements];
+  const node = resolveElements(all, t, 1, 1).get(el.id);
+  if (!node?.valid) return { x: 0, y: 0, w: 0, h: 0 };
+  return node.frame;
 }
 
 const SAMPLES = [0, 0.35, 0.7, 1];

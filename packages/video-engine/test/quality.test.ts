@@ -94,22 +94,26 @@ describe('transcript corrections', () => {
   it('fixes Hebrew recognition errors without rewriting the raw words or their neighbours', () => {
     const raw = makeTranscript(['זורגים', 'את', 'הכדור', 'בנס', 'אשרה', 'שאומטה', 'מרות', 'למטוד', 'תקטוקים'], { language: 'he' });
     const original = raw.words.map((w) => ({ ...w }));
-    const applied = applyTranscriptCorrections(raw, [
-      { startWord: 0, endWord: 0, text: ['זורקים'], confidence: 'high', reason: 'context' },
-      { startWord: 3, endWord: 3, text: ['פנס'], confidence: 'high', reason: 'context' },
-      { startWord: 4, endWord: 4, text: ['השערה'], confidence: 'uncertain', reason: 'guess' },
-      { startWord: 5, endWord: 5, text: ['שאומתה'], confidence: 'high', reason: 'context' },
-      { startWord: 6, endWord: 6, text: ['מראות'], confidence: 'high', reason: 'context' },
-      { startWord: 7, endWord: 7, text: ['למדוד'], confidence: 'high', reason: 'context' },
-      { startWord: 8, endWord: 8, text: ['תקתוקים'], confidence: 'high', reason: 'context' },
-    ]);
+    const patches = [
+      { startWord: 0, endWord: 0, text: ['זורקים'], confidence: 'high' as const, reason: 'context' },
+      { startWord: 3, endWord: 3, text: ['פנס'], confidence: 'high' as const, reason: 'context' },
+      { startWord: 4, endWord: 4, text: ['השערה'], confidence: 'uncertain' as const, reason: 'guess' },
+      { startWord: 5, endWord: 5, text: ['שאומתה'], confidence: 'high' as const, reason: 'context' },
+      { startWord: 6, endWord: 6, text: ['מראות'], confidence: 'high' as const, reason: 'context' },
+      { startWord: 7, endWord: 7, text: ['למדוד'], confidence: 'high' as const, reason: 'context' },
+      { startWord: 8, endWord: 8, text: ['תקתוקים'], confidence: 'high' as const, reason: 'context' },
+    ];
+    const applied = applyTranscriptCorrections(raw, patches);
     expect(raw.words.map((w) => w.text)).toEqual(original.map((w) => w.text));
-    expect(applied.transcript.words.map((w) => w.text)).toEqual(['זורקים', 'את', 'הכדור', 'פנס', 'השערה', 'שאומתה', 'מראות', 'למדוד', 'תקתוקים']);
+    expect(applied.transcript.words.map((w) => w.text)).toEqual(['זורקים', 'את', 'הכדור', 'פנס', 'אשרה', 'שאומתה', 'מראות', 'למדוד', 'תקתוקים']);
+    expect(applied.records.find((r) => r.replacement[0] === 'השערה')?.status).toBe('pending');
+    const accepted = applyTranscriptCorrections(raw, patches, [], { applyUncertain: true });
+    expect(accepted.transcript.words.map((w) => w.text)).toEqual(['זורקים', 'את', 'הכדור', 'פנס', 'השערה', 'שאומתה', 'מראות', 'למדוד', 'תקתוקים']);
     expect(applied.transcript.words[1].start).toBe(original[1].start);
     expect(applied.transcript.words[0].start).toBe(original[0].start);
     expect(applied.transcript.words[0].end).toBeCloseTo(original[0].end, 2);
-    expect(applied.uncertainWords).toEqual([applied.transcript.words.find((w) => w.text === 'השערה')!.i]);
-    expect(applied.transcript.words.find((w) => w.text === 'השערה')?.uncertain).toBe(true);
+    expect(accepted.uncertainWords).toEqual([accepted.transcript.words.find((w) => w.text === 'השערה')!.i]);
+    expect(accepted.transcript.words.find((w) => w.text === 'השערה')?.uncertain).toBe(true);
   });
 
   it('splits one recognized word and merges several without inventing an empty deletion', () => {
@@ -257,6 +261,28 @@ describe('quality state and dark frames', () => {
     expect(clamped.factualNotes[0].length).toBeLessThanOrEqual(400);
   });
 
+  it('rejects the V2 swap of לא for שנינו and keeps שתינו until a real spelling fix', () => {
+    const raw = makeTranscript(['אף', 'אחד', 'לא', 'מדד', 'את', 'הזמן', 'לא', 'נכון', 'שתינו', 'מדדנו', 'נכון'], { language: 'he' });
+    const applied = applyTranscriptCorrections(raw, [
+      { startWord: 6, endWord: 6, text: ['שנינו'], confidence: 'high', reason: 'observer', expected: 'שתינו' },
+      { startWord: 8, endWord: 8, text: ['שנינו'], confidence: 'high', reason: 'both of us', expected: 'שתינו' },
+    ]);
+    expect(applied.transcript.words.map((w) => w.text).join(' ')).toBe('אף אחד לא מדד את הזמן לא נכון שנינו מדדנו נכון');
+    expect(applied.records.find((r) => r.startWord === 6)?.status).toBe('rejected');
+    expect(applied.records.find((r) => r.startWord === 8)?.status).toBe('applied');
+  });
+
+  it('rejects a second patch that overlaps an applied correction', () => {
+    const raw = makeTranscript(['one', 'two', 'three'], { language: 'en' });
+    const applied = applyTranscriptCorrections(raw, [
+      { startWord: 0, endWord: 1, text: ['twelve'], confidence: 'high', reason: 'merge', expected: 'one two' },
+      { startWord: 1, endWord: 1, text: ['too'], confidence: 'high', reason: 'overlap', expected: 'two' },
+    ]);
+    expect(applied.transcript.words.map((w) => w.text)).toEqual(['twelve', 'three']);
+    expect(applied.records.find((r) => r.replacement[0] === 'too')?.status).toBe('rejected');
+    expect(applied.records.find((r) => r.replacement[0] === 'too')?.detail).toMatch(/Overlaps/);
+  });
+
   it('does not call a failed repair a passed review, and does not fail the render for an open suggestion', () => {
     expect(resolveQualityState({
       jobStatus: 'succeeded', reviewEnabled: true, blockingFindings: 5, repairAttempted: true, repairApplied: false, repairFailed: true, coverageComplete: true, graphicCount: 8, compliant: false,
@@ -273,6 +299,12 @@ describe('quality state and dark frames', () => {
     expect(resolveQualityState({
       jobStatus: 'failed', reviewEnabled: true, blockingFindings: 0, repairAttempted: false, repairApplied: false, repairFailed: false, coverageComplete: true, graphicCount: 0,
     }).label).toBe('Processing failed');
+    expect(resolveQualityState({
+      jobStatus: 'succeeded', reviewEnabled: true, blockingFindings: 0, repairAttempted: true, repairApplied: true, repairFailed: false, verified: true, coverageComplete: true, graphicCount: 2, compliant: true,
+    }).label).toBe('Repaired and verified');
+    expect(resolveQualityState({
+      jobStatus: 'succeeded', reviewEnabled: true, blockingFindings: 0, repairAttempted: true, repairApplied: true, repairFailed: false, verified: null, coverageComplete: true, graphicCount: 2, compliant: true,
+    }).label).toBe('Repaired but not reverified');
   });
 
   it('accepts a dark full-screen graphic and flags a blank that no graphic explains', () => {

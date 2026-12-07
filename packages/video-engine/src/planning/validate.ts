@@ -2,6 +2,7 @@ import {
   ABSOLUTE_MAX_GRAPHICS,
   ICON_NAMES,
   OPERATION_IDS,
+  parseSvgPath,
   sanitizeColor,
   sanitizePath,
   type AiEditPlan,
@@ -20,6 +21,7 @@ import {
 import { resolveAnimationBudget } from './budget';
 import { applyTranscriptCorrections } from './corrections';
 import { fitGraphicsToSafeArea } from './layout';
+import { diagnoseGraphic } from './motion-diagnostics';
 
 export interface ValidatedPlan {
   plan: AiEditPlan;
@@ -72,7 +74,8 @@ function repairGraphics(
         add('warning', 'GRAPHIC_ELEMENT_DROPPED', `Element "${raw.id}" referenced a missing parent and was dropped.`);
         continue;
       }
-      const path = sanitizePath(raw.path);
+      let path = sanitizePath(raw.path);
+      if (path && !parseSvgPath(path).ok) path = null;
       if (raw.path && !path) add('warning', 'GRAPHIC_PATH_REJECTED', `Element "${raw.id}" had an unsafe path and it was removed.`);
       if (raw.type === 'path' && !path) continue;
       const icon = raw.icon && ICONS.has(raw.icon) ? raw.icon : null;
@@ -105,6 +108,13 @@ function repairGraphics(
   const fitted = fitGraphicsToSafeArea(out, frame);
   if (fitted.moved.length) add('info', 'LAYOUT_CAPTION_SAFE', `Moved graphic text out of the caption band: ${fitted.moved.slice(0, 8).join(', ')}.`);
   if (fitted.unresolved.length) add('warning', 'LAYOUT_CAPTION', `Graphic text still meets the caption band after the layout pass: ${fitted.unresolved.slice(0, 8).join(', ')}.`);
+  if (frame.width > 1 && frame.height > 1) {
+    for (const graphic of fitted.graphics) {
+      for (const issue of diagnoseGraphic(graphic, frame).slice(0, 8)) {
+        add(issue.severity === 'error' ? 'warning' : issue.severity, issue.code, `${graphic.id}${issue.elementId ? `/${issue.elementId}` : ''}: ${issue.actual}. Expected ${issue.expected}.`);
+      }
+    }
+  }
   return fitted.graphics;
 }
 
@@ -325,8 +335,10 @@ export function validateAndRepairPlan(
   const corrections = applyTranscriptCorrections(media.transcript, input.corrections ?? [], input.highlightWords, {
     fromScript: !!settings.originalScript?.trim(),
   });
-  if (corrections.applied) {
-    add('info', 'TRANSCRIPT_CORRECTED', `Applied ${corrections.applied} transcript correction${corrections.applied === 1 ? '' : 's'}${corrections.uncertainWords.length ? `, ${corrections.uncertainWords.length} flagged for review` : ''}.`);
+  const rejected = corrections.records.filter((r) => r.status === 'rejected').length;
+  const pending = corrections.records.filter((r) => r.status === 'pending').length;
+  if (corrections.applied || rejected || pending) {
+    add('info', 'TRANSCRIPT_CORRECTED', `Applied ${corrections.applied} transcript correction${corrections.applied === 1 ? '' : 's'}${pending ? `, ${pending} left pending` : ''}${rejected ? `, ${rejected} rejected` : ''}.`);
   }
   const correctedWords = corrections.transcript.words;
   const highlightWords = ops.captions

@@ -23,6 +23,8 @@ export const GraphicElementTypeSchema = z.enum([
   'chart',
   'math',
   'particles',
+  'object',
+  'ring',
 ]);
 export type GraphicElementType = z.infer<typeof GraphicElementTypeSchema>;
 
@@ -65,6 +67,19 @@ export const GraphicElementSchema = z.object({
   labels: z.array(z.string().max(24)).max(8),
   seed: z.number().int(),
   tracks: z.array(GraphicTrackSchema).max(6),
+  /**
+   * Relationship resolved by the spatial engine. Null keeps the element's own box.
+   * See `spatial.ts` for the grammar and the coordinate system.
+   */
+  link: z.string().max(220).nullable().optional(),
+  /** Custom anchors, `name=u,v` separated by semicolons. */
+  anchors: z.string().max(400).nullable().optional(),
+  /** 0 is a solid stroke. A positive value is the dash length in viewBox units. */
+  dash: z.number().optional(),
+  /** Procedural object name when `type` is `object`. */
+  asset: z.string().max(32).nullable().optional(),
+  /** How an `along` or follow link travels the path. */
+  alongMode: z.enum(['forward', 'reverse', 'pingpong', 'repeat']).optional(),
 });
 export type GraphicElement = z.infer<typeof GraphicElementSchema>;
 
@@ -79,6 +94,10 @@ export const GraphicSchema = z.object({
   color: z.string().max(48).nullable(),
   /** False keeps the graphic in the plan but leaves it out of the render. */
   enabled: z.boolean().optional(),
+  /** Visual language. Null keeps the renderer used by older plans. */
+  look: z.enum(['editorial', 'scientific', 'cinematic', 'infographic', 'minimal', 'product', 'playful']).nullable().optional(),
+  /** What kind of accuracy the picture claims. */
+  fidelity: z.enum(['conceptual', 'geometric', 'quantitative', 'illustrative']).nullable().optional(),
   elements: z.array(GraphicElementSchema).max(48),
 });
 export type Graphic = z.infer<typeof GraphicSchema>;
@@ -90,7 +109,8 @@ export const TimelineGraphicSchema = GraphicSchema.omit({ start: true, end: true
 export type TimelineGraphic = z.infer<typeof TimelineGraphicSchema>;
 
 const HEX = /^#[0-9a-fA-F]{6}$/;
-const LINEAR = /^linear\(\s*(-?\d{1,3})\s*,\s*(#[0-9a-fA-F]{6})\s*,\s*(#[0-9a-fA-F]{6})\s*\)$/;
+const LINEAR = /^linear\(\s*(-?\d{1,3})\s*,\s*(#[0-9a-fA-F]{6})\s*,\s*(#[0-9a-fA-F]{6})(?:\s*,\s*(#[0-9a-fA-F]{6}))?\s*\)$/;
+const RADIAL = /^radial\(\s*(#[0-9a-fA-F]{6})\s*,\s*(#[0-9a-fA-F]{6})(?:\s*,\s*(#[0-9a-fA-F]{6}))?\s*\)$/;
 const PATH_COMMANDS = /^[MmLlHhVvCcQqSsTtAaZz0-9eE,.\-\s]+$/;
 
 export function sanitizeColor(value: string | null): string | null {
@@ -98,8 +118,16 @@ export function sanitizeColor(value: string | null): string | null {
   const v = value.trim();
   if (HEX.test(v)) return v.toLowerCase();
   const linear = LINEAR.exec(v);
-  if (!linear) return null;
-  return `linear(${linear[1]},${linear[2].toLowerCase()},${linear[3].toLowerCase()})`;
+  if (linear) {
+    const stops = [linear[2], linear[3], linear[4]].filter(Boolean).map((c) => c.toLowerCase());
+    return `linear(${linear[1]},${stops.join(',')})`;
+  }
+  const radial = RADIAL.exec(v);
+  if (radial) {
+    const stops = [radial[1], radial[2], radial[3]].filter(Boolean).map((c) => c.toLowerCase());
+    return `radial(${stops.join(',')})`;
+  }
+  return null;
 }
 
 /** Rejects anything that is not an SVG path command sequence. */
@@ -171,6 +199,11 @@ export function blankElement(partial: Pick<GraphicElement, 'id' | 'type'> & Part
     labels: [],
     seed: 1,
     tracks: [],
+    link: null,
+    anchors: null,
+    dash: 0,
+    asset: null,
+    alongMode: 'forward',
     ...partial,
   };
 }

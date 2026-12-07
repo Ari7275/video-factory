@@ -176,6 +176,22 @@ describe('reviewSampleFrames', () => {
     expect(reviewSampleFrames({ fps: 30, durationInFrames: 300, overlays: [], graphics: [] })).toEqual([150]);
   });
 
+  it('adds an event frame for a path follower without dropping the late frame', () => {
+    const graphics = [{
+      id: 'ray',
+      fromFrame: 30,
+      durationInFrames: 120,
+      elements: [{ link: 'follow beam forward', tracks: [{ keys: [{ t: 0, v: 0 }, { t: 1, v: 1 }] }] }],
+    }];
+    const samples = planReviewSamples({ fps: 30, durationInFrames: 200, graphics }, { maxFrames: 8 });
+    const phases = samples.filter((s) => s.graphicId === 'ray').map((s) => s.phase);
+    expect(phases).toContain('final');
+    expect(phases).toContain('event');
+    const coverage = reviewCoverage(graphics, samples);
+    expect(coverage.note).toContain('Generated');
+    expect(coverage.note).toContain('Still frames do not prove');
+  });
+
   it('includes a late frame for more graphics than the old cap of eight', () => {
     const graphics = Array.from({ length: 9 }, (_, i) => ({ id: `g${i + 1}`, fromFrame: i * 40, durationInFrames: 30, elements: [{ tracks: i % 2 ? [{}, {}] : [] }] }));
     const samples = planReviewSamples({ fps: 30, durationInFrames: 400, graphics }, { maxFrames: 18 });

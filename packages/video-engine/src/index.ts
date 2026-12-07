@@ -7,6 +7,7 @@ export * from './planning/repair';
 export * from './planning/review-samples';
 export * from './planning/black';
 export * from './planning/quality';
+export * from './planning/motion-diagnostics';
 export * from './timeline/cuts';
 export * from './timeline/captions';
 export * from './timeline/build';

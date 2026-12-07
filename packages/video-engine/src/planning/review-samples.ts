@@ -3,15 +3,16 @@ export interface ReviewSampleGraphic {
   fromFrame: number;
   durationInFrames: number;
   enabled?: boolean;
-  elements?: { tracks?: unknown[] }[];
+  elements?: { type?: string; link?: string | null; tracks?: { keys?: { t?: number }[] }[] }[];
   label?: string;
 }
 
 export interface ReviewSample {
   frame: number;
   graphicId: string | null;
-  phase: 'intro' | 'mid' | 'final' | 'footage' | 'caption' | 'transition';
+  phase: 'intro' | 'mid' | 'final' | 'footage' | 'caption' | 'transition' | 'event';
   label: string;
+  reason?: string;
 }
 
 export interface ReviewCoverage {
@@ -28,6 +29,28 @@ const PHASE_AT: Record<'intro' | 'mid' | 'final', number> = { intro: 0.12, mid: 
 function frameAt(from: number, duration: number, frac: number): number {
   if (duration <= 1) return from;
   return Math.min(from + duration - 1, from + Math.max(1, Math.round((duration - 1) * frac)));
+}
+
+function eventFractions(g: ReviewSampleGraphic): number[] {
+  const marks = new Set<number>();
+  for (const el of g.elements ?? []) {
+    for (const track of el.tracks ?? []) {
+      const keys = track.keys ?? [];
+      for (const key of keys) {
+        if (typeof key.t === 'number') marks.add(Math.min(0.96, Math.max(0.04, key.t)));
+      }
+      if (keys.length >= 2) {
+        const values = keys.map((key) => (key as { v?: number }).v).filter((v): v is number => typeof v === 'number');
+        if (values.length >= 2) {
+          const peak = values.indexOf(Math.max(...values));
+          const t = keys[peak]?.t;
+          if (typeof t === 'number') marks.add(t);
+        }
+      }
+    }
+    if (el.link?.startsWith('follow')) marks.add(0.5);
+  }
+  return [...marks];
 }
 
 function complexity(g: ReviewSampleGraphic): number {
@@ -54,10 +77,15 @@ export function planReviewSamples(
   const graphics = (timeline.graphics ?? []).filter((g) => g.enabled !== false && g.durationInFrames > 1 && g.fromFrame < timeline.durationInFrames);
   const samples: ReviewSample[] = [];
   const seen = new Set<number>();
+  let generated = 0;
+  let deduped = 0;
   const push = (sample: ReviewSample) => {
+    generated += 1;
     const frame = Math.max(0, Math.min(timeline.durationInFrames - 1, sample.frame));
-    if ([...seen].some((f) => Math.abs(f - frame) <= 2)) return;
-    if (samples.length >= maxFrames) return;
+    if ([...seen].some((f) => Math.abs(f - frame) <= 2) || samples.length >= maxFrames) {
+      deduped += 1;
+      return;
+    }
     seen.add(frame);
     samples.push({ ...sample, frame });
   };
@@ -78,6 +106,17 @@ export function planReviewSamples(
         graphicId: g.id,
         phase,
         label: `${g.label || g.id} ${phase}`,
+      });
+    }
+  }
+  for (const g of ranked) {
+    for (const frac of eventFractions(g)) {
+      push({
+        frame: frameAt(g.fromFrame, g.durationInFrames, frac),
+        graphicId: g.id,
+        phase: 'event',
+        label: `${g.label || g.id} event`,
+        reason: 'animation key',
       });
     }
   }
@@ -104,11 +143,13 @@ export function planReviewSamples(
   if (!samples.length) {
     push({ frame: Math.min(timeline.durationInFrames - 1, Math.round(timeline.durationInFrames / 2)), graphicId: null, phase: 'footage', label: 'footage' });
   }
+  Object.assign(samples, { generated, included: samples.length, deduped });
   return samples;
 }
 
-export function reviewCoverage(graphics: { id: string; enabled?: boolean }[], samples: ReviewSample[]): ReviewCoverage {
+export function reviewCoverage(graphics: { id: string; enabled?: boolean }[], samples: ReviewSample[], meta?: { generated?: number; sent?: number }): ReviewCoverage {
   const active = graphics.filter((g) => g.enabled !== false);
+  const stats = samples as ReviewSample[] & { generated?: number; included?: number };
   const perGraphic = active.map((g) => ({
     id: g.id,
     phases: [...new Set(samples.filter((s) => s.graphicId === g.id).map((s) => s.phase))],
@@ -116,11 +157,15 @@ export function reviewCoverage(graphics: { id: string; enabled?: boolean }[], sa
   const reviewed = perGraphic.filter((g) => g.phases.includes('final') || g.phases.length > 0).length;
   const complete = active.length === 0 || perGraphic.every((g) => g.phases.includes('final'));
   const missing = perGraphic.filter((g) => !g.phases.length).map((g) => g.id);
+  const generated = meta?.generated ?? stats.generated ?? samples.length;
+  const sent = meta?.sent;
+  const counts = ` Generated ${generated} candidate frames, included ${samples.length} after dedupe${sent === undefined ? '' : `, sent ${sent} to the reviewer`}.`;
+  const limit = ' Still frames do not prove motion smoothness or audio sync.';
   const note = !active.length
-    ? 'This edit has no custom graphics. Still frames do not prove motion smoothness or audio sync.'
+    ? `This edit has no custom graphics.${counts}${limit}`
     : complete
-      ? `Representative frames include a late state of all ${active.length} custom graphics. Still frames do not prove motion smoothness or audio sync.`
-      : `Visual review did not include ${missing.join(', ') || 'a late state of every graphic'}. Do not treat unsampled graphics as reviewed. Still frames do not prove motion smoothness or audio sync.`;
+      ? `Representative frames include a late state of all ${active.length} custom graphics.${counts}${limit}`
+      : `Visual review did not include ${missing.join(', ') || 'a late state of every graphic'}. Do not treat unsampled graphics as reviewed.${counts}${limit}`;
   return { graphics: active.length, reviewed, complete, frames: samples.length, perGraphic, note };
 }
 

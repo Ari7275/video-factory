@@ -1,3 +1,5 @@
+import { lookGuide } from './looks';
+
 /**
  * Shared drawing tokens for declarative graphics.
  * The renderer and the planning prompt both read these so diagrams stay legible
@@ -29,5 +31,7 @@ export function designTokenGuide(): string {
     `Palette: ink ${t.palette.ink}, muted ${t.palette.muted}, accent ${t.palette.accent}, second ${t.palette.accent2}, support ${t.palette.support}, danger ${t.palette.danger}, dark surface ${t.palette.surface}, line ${t.palette.line}.`,
     'Use one palette across the video. Objects that are compared should differ by position and color, and should be large enough to recognize.',
     'Prefer easeOut or easeInOut. Use spring for a single entrance, not for every element.',
+    'Pick one graphic look for the video. A look changes type, surface, stroke and density. Do not default every scene to a dark navy field with cyan lines.',
+    lookGuide(),
   ].join('\n');
 }

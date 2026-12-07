@@ -35,6 +35,23 @@ export const QualityReviewSchema = z.object({
 });
 export type QualityReview = z.infer<typeof QualityReviewSchema>;
 
+/** Targeted check of scenes a repair changed. It is not a second full review. */
+export const RepairVerificationSchema = z.object({
+  resolved: z.boolean(),
+  summary: z.string(),
+  findings: z
+    .array(
+      z.object({
+        severity: ReviewSeveritySchema,
+        sceneId: z.string().nullable(),
+        description: z.string(),
+        introduced: z.boolean(),
+      }),
+    )
+    .max(12),
+});
+export type RepairVerification = z.infer<typeof RepairVerificationSchema>;
+
 const cut = (value: string, max: number) => value.slice(0, max);
 
 /** Stores a bounded review. A long summary used to reject the whole response. */

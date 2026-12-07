@@ -22,6 +22,24 @@ export const TranscriptSegmentSchema = z.object({
 });
 export type TranscriptSegment = z.infer<typeof TranscriptSegmentSchema>;
 
+export const CorrectionRecordSchema = z.object({
+  id: z.string().max(48),
+  startWord: z.number().int().nonnegative(),
+  endWord: z.number().int().nonnegative(),
+  /** Index in the corrected word list when the word is still present. */
+  displayWord: z.number().int().nullable(),
+  expected: z.string().nullable(),
+  replacement: z.array(z.string()),
+  confidence: z.enum(['high', 'uncertain']),
+  reason: z.string(),
+  source: z.enum(['model', 'script', 'user', 'repair']),
+  status: z.enum(['applied', 'rejected', 'pending']),
+  startSec: z.number().nullable(),
+  endSec: z.number().nullable(),
+  detail: z.string(),
+});
+export type CorrectionRecord = z.infer<typeof CorrectionRecordSchema>;
+
 export const TranscriptDataSchema = z.object({
   language: ResolvedLanguageSchema,
   durationSec: z.number(),
@@ -31,6 +49,8 @@ export const TranscriptDataSchema = z.object({
   correctedFromScript: z.boolean(),
   /** How many correction patches were applied. Absent on raw Whisper output. */
   correctionCount: z.number().int().nonnegative().optional(),
+  /** Provenance for model, script and repair patches. Absent on raw Whisper output. */
+  corrections: z.array(CorrectionRecordSchema).optional(),
 });
 export type TranscriptData = z.infer<typeof TranscriptDataSchema>;
 
@@ -45,6 +65,9 @@ export const TranscriptCorrectionSchema = z.object({
   text: z.array(z.string().max(80)).max(6),
   confidence: z.enum(['high', 'uncertain']),
   reason: z.string().max(160),
+  /** Original words the model claims to be replacing. Null skips the check. */
+  expected: z.string().max(200).nullable().optional(),
+  source: z.enum(['model', 'script', 'user', 'repair']).nullable().optional(),
 });
 export type TranscriptCorrection = z.infer<typeof TranscriptCorrectionSchema>;
 

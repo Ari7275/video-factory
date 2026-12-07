@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { GraphicSchema } from './graphics';
+import { AiGraphicWireSchema, compileIncomingGraphic } from './semantic';
 import { ABSOLUTE_MAX_GRAPHICS, OPERATION_IDS, ResolvedLanguageSchema, type OperationId } from './settings';
 import { TranscriptCorrectionSchema } from './transcript';
 
@@ -127,13 +128,23 @@ export const AiEditPlanSchema = z.object({
 });
 export type AiEditPlan = z.infer<typeof AiEditPlanSchema>;
 
-/** Same plan schema with a lower graphics ceiling when the animation budget is below the safety limit. */
+/**
+ * Schema sent to the model. Graphics are compact nodes, compiled by `ingestPlan`.
+ * The stored plan still uses `GraphicSchema` elements so older projects render.
+ */
 export function planSchemaForBudget(maxGraphics: number) {
   const cap = Math.max(0, Math.min(ABSOLUTE_MAX_GRAPHICS, Math.floor(maxGraphics)));
-  if (cap === ABSOLUTE_MAX_GRAPHICS) return AiEditPlanSchema;
-  return AiEditPlanSchema.extend({
-    graphics: z.array(GraphicSchema).max(cap).default([]),
+  return AiEditPlanSchema.omit({ graphics: true }).extend({
+    graphics: z.array(AiGraphicWireSchema).max(cap),
   });
+}
+
+/** Accepts a compact model plan or a legacy plan whose graphics already have elements. */
+export function ingestPlan(input: unknown): AiEditPlan {
+  if (!input || typeof input !== 'object') return AiEditPlanSchema.parse(input);
+  const copy = structuredClone(input) as { graphics?: unknown[] };
+  if (Array.isArray(copy.graphics)) copy.graphics = copy.graphics.map((graphic) => compileIncomingGraphic(graphic));
+  return AiEditPlanSchema.parse(copy);
 }
 export type AiOverlay = AiEditPlan['overlays'][number];
 export type AiSegment = AiEditPlan['segments'][number];

@@ -4,7 +4,9 @@ import { copyFile, mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path';
 import {
   AiEditPlanSchema,
+  ingestPlan,
   QualityReviewSchema,
+  RepairVerificationSchema,
   clampQualityReview,
   RepairPatchWireSchema,
   OPERATION_META,
@@ -461,6 +463,7 @@ interface RepairFile {
   outcome?: string;
   findings?: ReviewFinding[];
   coverage?: JobQualityDto['coverage'];
+  changedIds?: string[];
 }
 
 function repairPath(ctx: StageContext): string {
@@ -481,6 +484,7 @@ function readRepair(ctx: StageContext): RepairFile | null {
       outcome: raw.outcome,
       findings: Array.isArray(raw.findings) ? raw.findings : [],
       coverage: raw.coverage ?? null,
+      changedIds: Array.isArray(raw.changedIds) ? raw.changedIds.filter((id) => typeof id === 'string') : [],
     };
   } catch {
     return null;
@@ -489,7 +493,7 @@ function readRepair(ctx: StageContext): RepairFile | null {
 
 const planStage: StageDefinition<PlanOutputs> = {
   name: 'plan',
-  version: 5,
+  version: 6,
   async inputs(ctx) {
     const previous = await parentPlan(ctx);
     const override = ctx.version.planOverride;
@@ -513,7 +517,7 @@ const planStage: StageDefinition<PlanOutputs> = {
   },
   async run(ctx, dir) {
     if (ctx.version.planOverride) {
-      const plan = AiEditPlanSchema.parse(ctx.version.planOverride);
+      const plan = ingestPlan(ctx.version.planOverride);
       await writeJson(dir, 'plan.json', plan);
       ctx.log('info', 'Using an imported / manually edited plan.');
       return { plan, provider: 'import', model: null, durationMs: 0, attempts: 0 };
@@ -554,8 +558,9 @@ const planStage: StageDefinition<PlanOutputs> = {
         maxAttempts: 2,
         onLog: (level, msg) => ctx.log(level, msg),
       });
-      await writeJson(dir, 'plan.json', result.data);
-      return { plan: result.data, provider: result.provider, model: result.model, durationMs: result.durationMs, attempts: result.attempts };
+      const plan = ingestPlan(result.data);
+      await writeJson(dir, 'plan.json', plan);
+      return { plan, provider: result.provider, model: result.model, durationMs: result.durationMs, attempts: result.attempts };
     } finally {
       clearInterval(timer);
     }
@@ -574,7 +579,7 @@ interface ValidateOutputs {
 
 const validatePlanStage: StageDefinition<ValidateOutputs> = {
   name: 'validate_plan',
-  version: 4,
+  version: 6,
   inputs: (ctx) => ({
     plan: ctx.upstream('plan').hash,
     transcript: ctx.upstream('transcribe').hash,
@@ -589,7 +594,10 @@ const validatePlanStage: StageDefinition<ValidateOutputs> = {
     const probe = normalizedProbeOf(ctx);
     const raw = transcriptOf(ctx);
     const scriptPatches = ctx.settings.originalScript?.trim() ? scriptCorrectionPatches(raw, ctx.settings.originalScript) : [];
-    const incoming = { ...planOut.plan, corrections: mergeCorrections(scriptPatches, planOut.plan.corrections ?? []) };
+    const incoming = {
+      ...planOut.plan,
+      corrections: ctx.version.transcriptOverrideId ? [] : mergeCorrections(scriptPatches, planOut.plan.corrections ?? []),
+    };
     const media = {
       durationSec: probe.durationSec,
       hasAudio: sourceHasAudio(ctx),
@@ -630,7 +638,23 @@ const validatePlanStage: StageDefinition<ValidateOutputs> = {
     await repo.save(row);
     ctx.version.planId = row.id;
     const label = r.outputs.plan.title.slice(0, 200);
-    await ctx.db.getRepository(VideoVersionEntity).update(ctx.version.id, { planId: row.id, label });
+    const corrected = readJsonSync<TranscriptData>(r.dir, 'corrected-transcript.json');
+    const idFile = path.join(r.dir, 'transcript-id.txt');
+    const transcriptId = existsSync(idFile) ? readFileSync(idFile, 'utf8').trim() : randomUUID();
+    if (!existsSync(idFile)) await writeFile(idFile, transcriptId);
+    const transcripts = ctx.db.getRepository(TranscriptEntity);
+    if (!(await transcripts.existsBy({ id: transcriptId }))) {
+      await transcripts.save(transcripts.create({
+        id: transcriptId,
+        projectId: ctx.project.id,
+        sourceMediaId: ctx.source.id,
+        origin: corrected.correctedFromScript ? 'script' : 'whisper',
+        parentTranscriptId: ctx.version.transcriptId,
+        data: corrected,
+      }));
+    }
+    ctx.version.transcriptId = transcriptId;
+    await ctx.db.getRepository(VideoVersionEntity).update(ctx.version.id, { planId: row.id, label, transcriptId });
   },
   summary: (o) => `${describeOperations(o.plan.operations)}; ${o.report.keptDurationSec.toFixed(1)}s of ${o.report.sourceDurationSec.toFixed(1)}s kept`,
 };
@@ -858,6 +882,7 @@ interface PreviewOutputs {
   stills: string[];
   frames: number[];
   samples: ReviewSample[];
+  sampleStats: { generated: number; included: number; deduped: number };
   sheets: string[];
   thumbnail: string;
 }
@@ -870,7 +895,7 @@ function renderTimeline(ctx: StageContext): Timeline {
 
 const previewStage: StageDefinition<PreviewOutputs> = {
   name: 'preview',
-  version: 6,
+  version: 7,
   inputs: async (ctx) => ({ timeline: ctx.upstream('timeline').hash, mix: ctx.upstream('audio_mix').hash, bundle: await motionLibraryHash() }),
   async run(ctx, dir) {
     const serveUrl = await getBundle(ctx.ws.cacheDir, (m) => ctx.log('info', m), (p) => ctx.progress(p * 0.1));
@@ -904,8 +929,10 @@ const previewStage: StageDefinition<PreviewOutputs> = {
       sheets.push(file);
     }
     await renderTimelineStill({ serveUrl, timeline, frame: frames[0] ?? 0, output: path.join(dir, 'thumbnail.png'), scale: 0.5 });
-    ctx.log('info', `Review samples: ${samples.length} frames, ${sheets.length} contact sheet${sheets.length === 1 ? '' : 's'}.`);
-    return { file: 'preview.mp4', stills, frames, samples, sheets, thumbnail: 'thumbnail.png' };
+    const counted = samples as ReviewSample[] & { generated?: number; deduped?: number };
+    const sampleStats = { generated: counted.generated ?? samples.length, included: samples.length, deduped: counted.deduped ?? 0 };
+    ctx.log('info', `Review samples: generated ${sampleStats.generated}, included ${sampleStats.included}, deduped ${sampleStats.deduped}, ${sheets.length} contact sheet${sheets.length === 1 ? '' : 's'}.`);
+    return { file: 'preview.mp4', stills, frames, samples, sampleStats, sheets, thumbnail: 'thumbnail.png' };
   },
   verify: (o, dir) => has(dir, 'preview.mp4', 'thumbnail.png', ...o.stills, ...(o.sheets ?? [])),
   apply: async (ctx, r) =>
@@ -967,7 +994,7 @@ function layoutFinding(f: ReviewFinding): boolean {
 
 const qualityReviewStage: StageDefinition<ReviewOutputs> = {
   name: 'quality_review',
-  version: 3,
+  version: 4,
   inputs: (ctx) => ({
     preview: ctx.upstream('preview').hash,
     plan: ctx.upstream('validate_plan').hash,
@@ -996,20 +1023,126 @@ const qualityReviewStage: StageDefinition<ReviewOutputs> = {
       return { skipped: quality.summary ?? undefined, compliant: false, findings: 0, repaired: false, framesSent: 0, quality };
     }
     if (pass >= 1 && prior) {
-      const quality = unavailable(prior.outcome || 'A repair was applied. The rebuilt video was not reviewed again.', {
-        findings: compactFindings(prior.findings ?? []),
-        coverage: prior.coverage ?? null,
-        repair: { attempted: true, applied: true, outcome: prior.source || 'applied' },
+      const preview = ctx.upstream<PreviewOutputs>('preview');
+      const timeline = timelineOf(ctx);
+      const changed = new Set(prior.changedIds ?? []);
+      const samples = (preview.outputs.samples ?? []).filter((s) => !changed.size || (s.graphicId && changed.has(s.graphicId)));
+      const coverage = reviewCoverage(timeline.graphics.filter((g) => !changed.size || changed.has(g.id)), samples, {
+        generated: preview.outputs.sampleStats?.generated,
+        sent: samples.length,
       });
-      await writeJson(dir, 'review.json', { skipped: true, reason: quality.summary, quality, compliant: false });
-      return { skipped: quality.summary ?? undefined, compliant: false, findings: quality.findings.length, repaired: true, framesSent: 0, quality };
+      const report = ctx.upstream<ValidateOutputs>('validate_plan').outputs.report;
+      const plan = ctx.upstream<ValidateOutputs>('validate_plan').outputs.plan;
+      if (ctx.aiCalls.n >= ctx.app.maxAiInvocationsPerJob) {
+        const quality = {
+          state: 'unverified' as const,
+          label: qualityLabel('unverified'),
+          summary: 'A repair was applied. The invocation budget was already used, so the repaired scenes were not verified.',
+          findings: compactFindings(prior.findings ?? []),
+          coverage,
+          repair: { attempted: true, applied: true, outcome: prior.outcome || prior.source || 'applied' },
+        };
+        await writeJson(dir, 'review.json', { verified: false, quality, findings: prior.findings ?? [] });
+        return { compliant: false, findings: quality.findings.length, repaired: true, framesSent: 0, quality };
+      }
+      const stills = (preview.outputs.samples ?? []).flatMap((sample, index) => {
+        if (changed.size && sample.graphicId && !changed.has(sample.graphicId)) return [];
+        const file = preview.outputs.stills[index];
+        return file ? [path.join(preview.dir, file)] : [];
+      }).filter((file) => existsSync(file)).slice(0, 12);
+      let images: string[] = [];
+      if (ctx.app.sharePreviewFrames && stills.length) {
+        const sheet = path.join(dir, 'verify-sheet.jpg');
+        await tileImages(ctx.tools, stills, sheet, Math.min(3, stills.length), ctx.signal);
+        images = [sheet];
+      }
+      const transcript = correctedTranscriptOf(ctx);
+      const scenes = plan.graphics.filter((g) => !changed.size || changed.has(g.id));
+      const template = readFileSync(path.join(ctx.ws.promptsDir, 'repair-verify.md'), 'utf8');
+      const prompt = template
+        .replace('{{LIMITS}}', 'These are still frames of the repaired scenes. They do not prove motion smoothness or audio synchronization.')
+        .replace('{{FINDINGS}}', (prior.findings ?? []).map((f) => `- [${f.severity}] ${f.sceneId ?? f.targetId ?? ''} ${f.description}`).join('\n').slice(0, 3000))
+        .replace('{{SCENES}}', JSON.stringify(scenes.map((g) => ({ id: g.id, label: g.label ?? null, start: g.start, end: g.end, fidelity: g.fidelity ?? null, elements: g.elements.map((e) => ({ id: e.id, type: e.type, link: e.link ?? null })) }))).slice(0, 6000))
+        .replace('{{ISSUES}}', report.issues.map((i) => `${i.level} ${i.code}: ${i.message}`).join('\n').slice(0, 2500) || '(none)')
+        .replace('{{TRANSCRIPT}}', transcript.words.slice(0, 180).map((w) => `[${w.i}@${w.start.toFixed(1)}]${w.text}`).join(' ').slice(0, 2500))
+        .replace('{{FRAMES}}', images.length ? `One contact sheet of the repaired scenes is attached (${samples.length} frames).` : 'No frames attached. Say that the picture was not verified.');
+      const provider = await ctx.settingsService.aiProvider();
+      ctx.log('info', `Verifying ${scenes.length} repaired scene(s) with ${provider.label}.`);
+      try {
+        const verdict = await runStructured(ctx, aiSession(ctx), 'quality_review', provider, {
+          schemaName: 'repair-verify',
+          prompt,
+          images: images.length ? images : undefined,
+          schema: RepairVerificationSchema,
+          jsonSchema: toStrictJsonSchema(RepairVerificationSchema),
+          signal: ctx.signal,
+          timeoutMs: ctx.app.codexTimeoutSec * 1000,
+          maxAttempts: 1,
+          onLog: (level, msg) => ctx.log(level, msg),
+        });
+        const introduced = verdict.data.findings.filter((f) => f.introduced);
+        const verified = verdict.data.resolved && introduced.length === 0;
+        const findings = [
+          ...(verified ? [] : (prior.findings ?? []).slice(0, 6)),
+          ...verdict.data.findings.map((f) => ({
+            severity: f.severity,
+            evidence: 'Post-repair verification',
+            timestampSec: null,
+            sceneId: f.sceneId,
+            targetKind: 'graphic' as const,
+            targetId: f.sceneId,
+            elementId: null,
+            wordIndex: null,
+            description: f.description,
+            suggestedCorrection: '',
+            repairable: false,
+          })),
+        ];
+        const judged = resolveQualityState({
+          jobStatus: 'succeeded',
+          reviewEnabled: true,
+          compliant: verified,
+          blockingFindings: verified ? 0 : findings.length,
+          repairAttempted: true,
+          repairApplied: true,
+          repairFailed: false,
+          verified,
+          coverageComplete: coverage.complete,
+          graphicCount: timeline.graphics.length,
+        });
+        const quality = {
+          state: judged.state,
+          label: judged.label,
+          summary: verdict.data.summary,
+          findings: compactFindings(findings),
+          coverage,
+          repair: { attempted: true, applied: true, outcome: prior.outcome || 'applied' },
+        };
+        await writeJson(dir, 'review.json', { verified, verdict: verdict.data, quality, findings });
+        return { compliant: verified, findings: findings.length, repaired: true, framesSent: samples.length, quality };
+      } catch (err) {
+        if (ctx.signal.aborted) throw err;
+        const quality = {
+          state: 'unverified' as const,
+          label: qualityLabel('unverified'),
+          summary: `Repair was applied, but verification could not be completed. ${(err as Error).message.split('\n')[0]}`,
+          findings: compactFindings(prior.findings ?? []),
+          coverage,
+          repair: { attempted: true, applied: true, outcome: prior.outcome || 'applied' },
+        };
+        await writeJson(dir, 'review.json', { verified: false, quality });
+        return { compliant: false, findings: quality.findings.length, repaired: true, framesSent: 0, quality };
+      }
     }
     const plan = ctx.upstream<ValidateOutputs>('validate_plan').outputs.plan;
     const report = ctx.upstream<ValidateOutputs>('validate_plan').outputs.report;
     const preview = ctx.upstream<PreviewOutputs>('preview');
     const timeline = timelineOf(ctx);
     const samples = preview.outputs.samples?.length ? preview.outputs.samples : planReviewSamples(timeline, { maxFrames: 28 });
-    const coverage = reviewCoverage(timeline.graphics, samples);
+    const coverage = reviewCoverage(timeline.graphics, samples, {
+      generated: preview.outputs.sampleStats?.generated,
+      sent: samples.length,
+    });
     const legend = samples
       .map((s, i) => `${i + 1}. ${(s.frame / timeline.fps).toFixed(1)}s ${s.graphicId ?? 'footage'} ${s.phase} — ${s.label}`)
       .join('\n');
@@ -1053,6 +1186,7 @@ const qualityReviewStage: StageDefinition<ReviewOutputs> = {
     const repairable = review.findings.filter((f) => f.repairable && (f.severity === 'error' || f.severity === 'warning'));
     let repaired = false;
     let repairFailed = false;
+    let changedIds: string[] = [];
     let repairOutcome = repairable.length ? 'not applied' : 'not needed';
     let rerunFrom: string | undefined;
     const budget = resolveAnimationBudget(ctx.settings, {
@@ -1071,6 +1205,10 @@ const qualityReviewStage: StageDefinition<ReviewOutputs> = {
         ctx.log('info', `Moved ${fitted.moved.length} label(s) out of the caption band without an AI call.`);
       }
       const pending = repairable.filter((f) => !(source && layoutFinding(f)));
+      changedIds = [...new Set([
+        ...working.graphics.filter((g) => g.elements.some((e) => fitted.moved.includes(e.id))).map((g) => g.id),
+        ...pending.map((f) => f.targetId || f.sceneId).filter((id): id is string => !!id),
+      ])];
       if (pending.length && ctx.aiCalls.n < ctx.app.maxAiInvocationsPerJob) {
         const context = repairContext(working, pending, transcript);
         const repairTemplate = readFileSync(path.join(ctx.ws.promptsDir, 'repair-patch.md'), 'utf8');
@@ -1132,6 +1270,7 @@ const qualityReviewStage: StageDefinition<ReviewOutputs> = {
           outcome: repairOutcome,
           findings: review.findings,
           coverage,
+          changedIds,
         }));
         repaired = true;
         rerunFrom = 'plan';
@@ -1188,7 +1327,7 @@ const qualityReviewStage: StageDefinition<ReviewOutputs> = {
 
 const validateRenderStage: StageDefinition<{ valid: boolean; failed: string[] }> = {
   name: 'validate_render',
-  version: 3,
+  version: 4,
   inputs: (ctx) => ({ preview: ctx.upstream('preview').hash, plan: ctx.upstream('validate_plan').hash, mix: ctx.upstream('audio_mix').hash }),
   async run(ctx, dir) {
     const p = ctx.upstream<PreviewOutputs>('preview');
@@ -1238,7 +1377,7 @@ const validateRenderStage: StageDefinition<{ valid: boolean; failed: string[] }>
 // 14 ────────────────────────────────────────────────────────────────────────────
 const finalRenderStage: StageDefinition<{ file: string; checks: Check[] }> = {
   name: 'final_render',
-  version: 1,
+  version: 2,
   inputs: async (ctx) => ({
     timeline: ctx.upstream('timeline').hash,
     mix: ctx.upstream('audio_mix').hash,
@@ -1265,8 +1404,33 @@ const finalRenderStage: StageDefinition<{ file: string; checks: Check[] }> = {
     await remuxFaststart(ctx.tools, raw, out, ctx.signal);
     await import('node:fs/promises').then((fs) => fs.rm(raw, { force: true }));
     const checks = await mediaChecks(ctx, out, timeline, is1080 ? 1080 : 720);
+    const signal = await analyzeSignal(ctx.tools, out, ctx.signal);
+    const duration = timeline.durationInFrames / timeline.fps;
+    const dark = classifyDarkSections({
+      black: signal.blackIntervals,
+      durationSec: duration,
+      graphics: timeline.graphics.filter((g) => g.enabled !== false).map((g) => ({
+        id: g.id,
+        start: g.fromFrame / timeline.fps,
+        end: (g.fromFrame + g.durationInFrames) / timeline.fps,
+        background: g.background,
+        color: g.color,
+      })),
+      fadeInOut: !!timeline.transition?.fadeInOut,
+    });
+    checks.push({ name: 'Final frame has no unexpected black', passed: dark.passed, detail: dark.detail });
+    if (sourceHasAudio(ctx)) {
+      const silences = await detectSilence(ctx.tools, out, duration, { signal: ctx.signal, minSilenceSec: 12 });
+      const longest = silences.reduce((max, s) => Math.max(max, s.end - s.start), 0);
+      checks.push({
+        name: 'No unexpected long silence',
+        passed: longest < 20,
+        detail: longest > 0.2 ? `Longest silence ${longest.toFixed(1)}s.` : 'No silence longer than 12s.',
+      });
+    }
+    await writeJson(dir, 'final-validation.json', { checks, dark });
     for (const c of checks) ctx.log(c.passed ? 'info' : 'warn', `Final check ${c.passed ? 'passed' : 'FAILED'}: ${c.name} — ${c.detail}`);
-    const critical = checks.filter((c) => !c.passed && c.name !== 'Resolution');
+    const critical = checks.filter((c) => !c.passed && (c.name !== 'Resolution' && c.name !== 'No unexpected long silence'));
     if (critical.length) throw new StageError('FINAL_INVALID', `Final MP4 failed validation: ${critical.map((c) => c.name).join(', ')}`, null, true);
     return { file: 'final.mp4', checks };
   },
@@ -1283,7 +1447,7 @@ interface ExportOutputs {
 
 const exportStage: StageDefinition<ExportOutputs> = {
   name: 'export',
-  version: 3,
+  version: 4,
   inputs: (ctx) => ({
     final: ctx.upstream('final_render').hash,
     preview: ctx.upstream('preview').hash,
