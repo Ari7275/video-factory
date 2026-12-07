@@ -67,6 +67,15 @@ export type EditingStyle = z.infer<typeof EditingStyleSchema>;
 export const AnimationIntensitySchema = z.enum(['subtle', 'balanced', 'bold']);
 export type AnimationIntensity = z.infer<typeof AnimationIntensitySchema>;
 
+/**
+ * How many custom graphics a plan may contain.
+ * Automatic lets the edit decide. Custom is an explicit maximum.
+ * ABSOLUTE_MAX_GRAPHICS is the safety ceiling for memory and response size.
+ */
+export const AnimationDensitySchema = z.enum(['automatic', 'minimal', 'rich', 'custom']);
+export type AnimationDensity = z.infer<typeof AnimationDensitySchema>;
+export const ABSOLUTE_MAX_GRAPHICS = 24;
+
 export const FinalResolutionSchema = z.enum(['720p', '1080p']);
 export type FinalResolution = z.infer<typeof FinalResolutionSchema>;
 
@@ -76,6 +85,10 @@ export const GenerationSettingsSchema = z.object({
   style: EditingStyleSchema.default('educational'),
   operations: OperationModesSchema.default(DEFAULT_OPERATION_MODES),
   animationIntensity: AnimationIntensitySchema.default('balanced'),
+  /** How many custom graphics to allow. Automatic is the default and does not ask the user for a count. */
+  animationDensity: AnimationDensitySchema.default('automatic'),
+  /** Used when animationDensity is custom. Clamped to the safety ceiling. */
+  maxAnimations: z.number().int().min(0).max(ABSOLUTE_MAX_GRAPHICS).nullable().default(null),
   /** Upper bound for the edited duration; only enforced when cuts are allowed. null = no limit. */
   maxDurationSec: z.number().int().min(5).max(3600).nullable().default(null),
   finalResolution: FinalResolutionSchema.default('1080p'),

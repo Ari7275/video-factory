@@ -76,6 +76,7 @@ export function plan(patch: Partial<Omit<AiEditPlan, 'operations'>> & { operatio
     musicMood: 'none',
     colorGrade: 'none',
     notes: '',
+    corrections: [],
     ...patch,
     operations: { ...NO_OPS, ...patch.operations },
   };

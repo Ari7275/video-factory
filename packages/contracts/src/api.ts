@@ -113,6 +113,18 @@ export interface StageDto {
   summary: string | null;
 }
 
+export type QualityState = 'processing' | 'passed' | 'unavailable' | 'unresolved' | 'repair_failed' | 'failed';
+
+export interface JobQualityDto {
+  state: QualityState;
+  /** Technical render success and editorial review are separate. */
+  label: string;
+  summary: string | null;
+  findings: { severity: string; description: string; timestampSec: number | null; targetId: string | null; repairable: boolean }[];
+  coverage: { graphics: number; reviewed: number; complete: boolean; note: string } | null;
+  repair: { attempted: boolean; applied: boolean; outcome: string } | null;
+}
+
 export interface JobDto {
   id: string;
   projectId: string;
@@ -127,6 +139,7 @@ export interface JobDto {
   startedAt: string | null;
   finishedAt: string | null;
   stages: StageDto[];
+  quality: JobQualityDto | null;
 }
 
 export interface ProjectSummaryDto {

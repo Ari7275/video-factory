@@ -3,6 +3,7 @@ import { STYLE_PRESETS } from '@vf/contracts';
 import { buildCutList, mapSourceTime, overlapsCuts, totalOutputDuration } from '../src/timeline/cuts';
 import { buildCaptionPages, buildSrt, mapWordsToOutput } from '../src/timeline/captions';
 import { buildTimeline, resolveMotionSpecs, reviewSampleFrames } from '../src/timeline/build';
+import { planReviewSamples, reviewCoverage } from '../src/planning/review-samples';
 import { validateAndRepairPlan } from '../src/planning/validate';
 import { makeTranscript, media, overlay, plan, settings, words } from './fixtures';
 
@@ -164,18 +165,22 @@ describe('captions', () => {
 });
 
 describe('reviewSampleFrames', () => {
-  it('samples a graphic after its keyframes, not at the start', () => {
-    const frames = reviewSampleFrames({
-      fps: 30,
-      durationInFrames: 711,
-      overlays: [],
-      graphics: [{ fromFrame: 126, durationInFrames: 199 }],
-    });
-    expect(frames).toEqual([126 + Math.round(198 * 0.96)]);
-    expect(frames[0]).toBeGreaterThan(126 + 199 * 0.9);
+  it('samples intro, middle and a late state of every graphic', () => {
+    const graphics = [{ id: 'g', fromFrame: 126, durationInFrames: 199, elements: [{ tracks: [{}, {}] }] }];
+    const samples = planReviewSamples({ fps: 30, durationInFrames: 711, overlays: [], graphics });
+    const phases = samples.filter((s) => s.graphicId === 'g').map((s) => s.phase).sort();
+    expect(phases).toEqual(['final', 'intro', 'mid']);
+    const final = samples.find((s) => s.phase === 'final');
+    expect(final!.frame).toBeGreaterThan(126 + 199 * 0.9);
+    expect(reviewCoverage(graphics, samples).complete).toBe(true);
+    expect(reviewSampleFrames({ fps: 30, durationInFrames: 300, overlays: [], graphics: [] })).toEqual([150]);
   });
 
-  it('uses the timeline midpoint when nothing is drawn', () => {
-    expect(reviewSampleFrames({ fps: 30, durationInFrames: 300, overlays: [], graphics: [] })).toEqual([150]);
+  it('includes a late frame for more graphics than the old cap of eight', () => {
+    const graphics = Array.from({ length: 9 }, (_, i) => ({ id: `g${i + 1}`, fromFrame: i * 40, durationInFrames: 30, elements: [{ tracks: i % 2 ? [{}, {}] : [] }] }));
+    const samples = planReviewSamples({ fps: 30, durationInFrames: 400, graphics }, { maxFrames: 18 });
+    const coverage = reviewCoverage(graphics, samples);
+    expect(coverage.complete).toBe(true);
+    expect(coverage.reviewed).toBe(9);
   });
 });

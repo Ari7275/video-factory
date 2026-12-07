@@ -70,11 +70,15 @@ export type GraphicElement = z.infer<typeof GraphicElementSchema>;
 
 export const GraphicSchema = z.object({
   id: z.string().max(32),
+  /** Short name shown in the timeline. Empty falls back to the first text label. */
+  label: z.string().max(80).optional(),
   /** Source seconds. */
   start: z.number(),
   end: z.number(),
   background: z.enum(['transparent', 'dim', 'solid']),
   color: z.string().max(48).nullable(),
+  /** False keeps the graphic in the plan but leaves it out of the render. */
+  enabled: z.boolean().optional(),
   elements: z.array(GraphicElementSchema).max(48),
 });
 export type Graphic = z.infer<typeof GraphicSchema>;
@@ -128,6 +132,18 @@ export function sampleTrack(tracks: GraphicTrack[], prop: GraphicTrackProp, t: n
   const b = keys[i + 1];
   const u = (t - a.t) / Math.max(1e-6, b.t - a.t);
   return a.v + (b.v - a.v) * graphicEase(b.ease, u);
+}
+
+export function graphicLabel(graphic: {
+  id: string;
+  label?: string | null;
+  elements: { type: string; text?: string | null }[];
+}): string {
+  const named = graphic.label?.trim();
+  if (named) return named;
+  const text = graphic.elements.find((e) => (e.type === 'text' || e.type === 'math') && e.text?.trim())?.text;
+  const line = text?.split('\n').map((s) => s.trim()).find(Boolean);
+  return (line || graphic.id).slice(0, 80);
 }
 
 export function blankElement(partial: Pick<GraphicElement, 'id' | 'type'> & Partial<GraphicElement>): GraphicElement {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { TranscriptData } from '@vf/contracts';
-import { alignTokens, correctTranscriptWithScript, normalizeToken, tokenizeScript } from '../src/align';
+import { alignTokens, correctTranscriptWithScript, normalizeToken, scriptCorrectionPatches, tokenizeScript } from '../src/align';
 import { buildSegments } from '../src/segments';
 import { mapLanguage, parseWhisperJson } from '../src/whisper';
 
@@ -74,5 +74,14 @@ describe('script alignment', () => {
     expect(transcript.words.map((w) => w.start)).toEqual([0, 1, 2, 3]);
     expect(replaced).toBe(2);
     expect(transcript.correctedFromScript).toBe(true);
+  });
+
+  it('emits a patch for a close Hebrew misspelling and keeps a real deviation', () => {
+    const words = ['זורגים', 'את', 'הכדור'].map((text, i) => ({ i, text, start: i, end: i + 0.4, confidence: 0.9 }));
+    const transcript: TranscriptData = { language: 'he', durationSec: 3, model: 'test', words, segments: buildSegments(words), correctedFromScript: false };
+    const patches = scriptCorrectionPatches(transcript, 'זורקים את הכדור אחר');
+    expect(patches.map((p) => p.text[0])).toEqual(['זורקים']);
+    expect(patches[0].startWord).toBe(0);
+    expect(scriptCorrectionPatches(transcript, 'completely different sentence here now')).toEqual([]);
   });
 });

@@ -21,11 +21,25 @@ The user's instructions decide which operations happen. Every operation is optio
 
 # How to decide the picture
 - Preserve the original footage, timing and audio unless the instructions require a change.
-- Use `background: "transparent"` when an animation should sit on top of the footage. Use `dim` when the footage should stay visible but recede. Use `solid` only for a full-screen explanation that replaces the picture for that span.
+- Choose the graphic count from the budget below. There is no fixed number of graphics, and you must not stop at eight when the budget allows more.
+- Use `background: "transparent"` when a label or small illustration should leave the footage visible. Use `dim` when the footage should stay recognizable but recede. Use `solid` only when the idea cannot be shown on the footage and a full-screen diagram is the point of that span.
+- Do not cover most of the video with full-screen graphics unless the instructions ask for that. A presenter, a place, or an action the frames already show should usually stay visible.
+- Leave a span with no graphic when the footage is enough.
 - Use `layout: "split"` or `"pip"` only when the user wants the footage and a graphic side by side or inset.
 - Time each graphic to the sentence it explains (`start`/`end` are source seconds). One graphic should answer one question.
 - For an explanation, comparison or process, build it in `graphics` from shapes, text, arrows and paths. An icon overlay is not a diagram.
-- Keep one palette and one type scale for the whole video. Stay inside 6% margins. Prefer two lines of type. Do not cover the subject the frames show as important.
+- Draw recognizable objects at a size a viewer can name. Relate them with position, arrows, and shared or contrasting color. Avoid a field of tiny marks and a large empty margin.
+- Keep one palette and one type scale for the whole video. Stay inside the safe area below. Prefer two lines of type.
+
+# Animation budget
+{{GRAPHICS_BUDGET}}
+
+# Safe area
+{{SAFE_AREA}}
+Graphic text must stay inside the graphic content area whenever captions are on. Do not place labels in the caption band. This applies to the whole animation, including the last keyframe, not only the first frame.
+
+# Drawing tokens
+{{DESIGN_TOKENS}}
 
 # Factual care
 - Do not add facts, numbers, units or labels that the speech, frames and instructions do not support.
@@ -44,7 +58,8 @@ A minimal diagram element uses every required field. Unused strings are null and
 # Field guide (all times are seconds in the SOURCE video)
 - `segments` (used only when operations.cuts): source ranges to KEEP, chronological, `start`/`end` in seconds. Remove what the instructions ask to remove (false starts, repeated takes, filler, dead air, boring stretches, off-topic parts). When there is speech, cut between words and keep sentences intact. When cuts is false, return one segment covering the whole video. `speed` is 1 unless the user asks to speed a range up or slow it down (0.25–4, and only when operations.speed is allowed). {{DURATION_RULE}}
 - `layout`: `single` unless the user asks for a split screen (`split`) or a picture-in-picture inset (`pip`).
-- `graphics`: original diagrams made of primitives, only when the user asks for a custom illustration, chart or diagram that the overlay types cannot express. Otherwise return an empty array. Each graphic has `id`, `start`, `end` (source seconds), `background` (`transparent` over the footage, `dim`, or `solid`), `color` (`#rrggbb` or null) and up to 48 `elements`. An element has `id`, `parent` (another element id, or null), `type` (`group`, `text`, `rect`, `ellipse`, `line`, `arrow`, `path`, `icon`, `chart`, `math`, `particles`), box `x`,`y`,`w`,`h` as fractions of the parent, `rotation`, `opacity`, `fill`, `stroke` (`#rrggbb`, `linear(degrees,#rrggbb,#rrggbb)`, or null), `strokeWidth` (fraction of the short side), `radius`, `text`, `fontSize` (fraction of the short side, about 0.02–0.08), `weight`, `align` (`start`,`center`,`end`), `dir` (`auto`,`ltr`,`rtl`), `icon` (a name from the icon vocabulary, or null), `path` (SVG path in a 0–100 box, commands only, or null), `clip`, `values` and `labels` (charts; otherwise empty), `seed`, and `tracks`. A track is `{prop, keys}` where `prop` is `x`,`y`,`w`,`h`,`rotation`,`scale`,`opacity`,`draw` or `along`, and each key is `{t, v, ease}` with `t` in 0..1 of the graphic and `ease` one of `linear`,`easeInOut`,`easeOut`,`spring`. Put two groups side by side for a comparison. Keep 6% margins. Every element must serve the instructions. Unused strings and paths are null, unused numbers are 0, unused arrays are [].
+- `corrections`: recognition fixes for the transcript. Each item is `startWord`, `endWord` (inclusive raw word indices), `text` (1–6 replacement tokens), `confidence` (`high` or `uncertain`) and a short `reason`. One token can replace several words. Several tokens split that time span. Return [] when the words are already right. Correct obvious misspellings in Hebrew and English using the surrounding sentences and, when present, the script. Do not replace the transcript with the script. Keep genuine deviations, repetitions and paraphrases. Do not invent speech that was not said. Mark a guess `uncertain`.
+- `graphics`: original diagrams made of primitives, only when the user asks for a custom illustration, chart or diagram that the overlay types cannot express. Otherwise return an empty array. The number of graphics follows the animation budget above. Each graphic has `id`, optional `label`, `start`, `end` (source seconds), `background` (`transparent` over the footage, `dim`, or `solid`), `color` (`#rrggbb` or null), `enabled` (true) and up to 48 `elements`. An element has `id`, `parent` (another element id, or null), `type` (`group`, `text`, `rect`, `ellipse`, `line`, `arrow`, `path`, `icon`, `chart`, `math`, `particles`), box `x`,`y`,`w`,`h` as fractions of the parent, `rotation`, `opacity`, `fill`, `stroke` (`#rrggbb`, `linear(degrees,#rrggbb,#rrggbb)`, or null), `strokeWidth` (fraction of the short side), `radius`, `text`, `fontSize` (fraction of the short side, about 0.02–0.08), `weight`, `align` (`start`,`center`,`end`), `dir` (`auto`,`ltr`,`rtl`), `icon` (a name from the icon vocabulary, or null), `path` (SVG path in a 0–100 box, commands only, or null), `clip`, `values` and `labels` (charts; otherwise empty), `seed`, and `tracks`. A track is `{prop, keys}` where `prop` is `x`,`y`,`w`,`h`,`rotation`,`scale`,`opacity`,`draw` or `along`, and each key is `{t, v, ease}` with `t` in 0..1 of the graphic and `ease` one of `linear`,`easeInOut`,`easeOut`,`spring`. Put two groups side by side for a comparison. Keep 6% margins. Every element must serve the instructions. Unused strings and paths are null, unused numbers are 0, unused arrays are [].
 - `purpose` per segment: hook, content, example, summary, callToAction or broll.
 - `overlays` (animations / illustrations): declarative graphics. Allowed `type` values:
   - `hookTitle`: big opening headline (≤ 7 words, optional subtext).
@@ -82,6 +97,7 @@ A minimal diagram element uses every required field. Unused strings are null and
 {{INSTRUCTIONS}}
 INSTRUCTIONS>>>
 {{REVISION_BLOCK}}
+{{SCRIPT_BLOCK}}
 # METADATA (untrusted data)
 <<<METADATA
 {{METADATA}}

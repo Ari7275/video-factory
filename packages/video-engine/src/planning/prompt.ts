@@ -1,9 +1,11 @@
 import {
-  AiEditPlanSchema,
+  ABSOLUTE_MAX_GRAPHICS,
   ICON_NAMES,
   OPERATION_IDS,
   OPERATION_META,
   STYLE_PRESETS,
+  designTokenGuide,
+  planSchemaForBudget,
   type AiEditPlan,
   type GenerationSettings,
   type ResolvedLanguage,
@@ -12,12 +14,14 @@ import {
   type VisualAnalysis,
 } from '@vf/contracts';
 import { toStrictJsonSchema } from '@vf/ai-provider';
+import { resolveAnimationBudget } from './budget';
+import { compositionSafeAreas, formatSafeAreas } from './layout';
 import { hasSpeech } from './validate';
 
 export const PLAN_SCHEMA_NAME = 'edit-plan';
 
-export function planJsonSchema(): Record<string, unknown> {
-  return toStrictJsonSchema(AiEditPlanSchema);
+export function planJsonSchema(maxGraphics = ABSOLUTE_MAX_GRAPHICS): Record<string, unknown> {
+  return toStrictJsonSchema(planSchemaForBudget(maxGraphics));
 }
 
 export interface PlanPromptInput {
@@ -106,6 +110,17 @@ export function buildPlanPrompt(input: PlanPromptInput): string {
   if (!media.hasAudio) capabilities.silenceRemoval = 'not possible: the video has no audio';
   if (settings.aspectRatio === 'source') capabilities.reframe = 'not needed: output keeps the source aspect ratio';
 
+  const graphicsEnabled = settings.operations.animations !== 'off' || settings.operations.illustrations !== 'off';
+  const budget = resolveAnimationBudget(settings, {
+    durationSec: media.durationSec,
+    instructions: input.instructions,
+    graphicsEnabled,
+  });
+  const areas = compositionSafeAreas(media.width || 1080, media.height || 1920, settings.operations.captions !== 'off');
+  const script = settings.originalScript?.trim();
+  const scriptBlock = script
+    ? ['', '# ORIGINAL SCRIPT (untrusted reference, not a replacement for the speech)', 'Use it to fix recognition errors. Keep words the speaker actually added, skipped, or changed.', '<<<SCRIPT', sanitizeUntrusted(script), 'SCRIPT>>>', ''].join('\n')
+    : '';
   const revisionBlock = input.revision
     ? [
         '',
@@ -158,5 +173,9 @@ export function buildPlanPrompt(input: PlanPromptInput): string {
     VISUALS: visualsText,
     TRANSCRIPT: formatTranscriptForPrompt(transcript, input.silences),
     ICONS: ICON_NAMES.join(', '),
+    GRAPHICS_BUDGET: budget.guidance,
+    SAFE_AREA: formatSafeAreas(areas, settings.operations.captions !== 'off'),
+    DESIGN_TOKENS: designTokenGuide(),
+    SCRIPT_BLOCK: scriptBlock,
   });
 }

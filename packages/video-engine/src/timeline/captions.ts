@@ -8,6 +8,8 @@ export interface TimedWord {
   end: number;
   highlight: boolean;
   confidence: number | null;
+  /** False when the word's own timestamps overlap or are too short to drive karaoke. */
+  reliable: boolean;
 }
 
 /** Kept words with their output-time positions. */
@@ -21,13 +23,25 @@ export function mapWordsToOutput(transcript: TranscriptData, cuts: CutSegment[],
     if (s === null || e === null) continue;
     const prev = out[out.length - 1];
     const start = prev ? Math.max(s, prev.start) : s;
-    out.push({ i: w.i, text: w.text, start, end: Math.max(e, start + 0.08), highlight: highlight.has(w.i), confidence: w.confidence });
+    const end = Math.max(e, start + 0.08);
+    const collapsed = w.end - w.start < 0.04;
+    const overlapped = prev ? w.start < prev.end - 0.05 : false;
+    out.push({
+      i: w.i,
+      text: w.text,
+      start,
+      end,
+      highlight: highlight.has(w.i),
+      confidence: w.confidence,
+      reliable: !collapsed && !overlapped && (w.confidence === null || w.confidence >= 0.55),
+    });
   }
   return out;
 }
 
-const STRIP_PUNCT = /[.,;:،]+$/u;
+const STRIP_PUNCT = /[.,;:،؛]+$/u;
 const SENTENCE_END = /[.!?…]["'”״)]*$/u;
+const CLAUSE_END = /[,;:،؛]$/u;
 
 export function captionText(text: string, uppercase: boolean): string {
   const t = text.replace(STRIP_PUNCT, '');
@@ -41,33 +55,40 @@ export function buildCaptionPages(
   totalFrames: number,
   density = 1,
 ): CaptionPage[] {
-  const maxWords = Math.max(1, Math.round(preset.caption.maxWordsPerPage * density));
-  const maxChars = Math.round(preset.caption.maxCharsPerPage * density);
+  const softWords = Math.max(2, Math.round(preset.caption.maxWordsPerPage * density));
+  const hardWords = Math.max(softWords + 3, Math.round(softWords * 1.8));
+  const softChars = Math.round(preset.caption.maxCharsPerPage * density);
+  const hardChars = Math.round(softChars * 1.7);
   const groups: TimedWord[][] = [];
   let cur: TimedWord[] = [];
   let chars = 0;
-  for (let k = 0; k < words.length; k++) {
-    const w = words[k];
+  const flush = () => {
+    if (!cur.length) return;
+    groups.push(cur);
+    cur = [];
+    chars = 0;
+  };
+  for (const w of words) {
     const len = w.text.length + (cur.length ? 1 : 0);
-    const gap = cur.length ? w.start - cur[cur.length - 1].end : 0;
-    if (cur.length && (cur.length >= maxWords || chars + len > maxChars || gap > 0.5)) {
-      groups.push(cur);
-      cur = [];
-      chars = 0;
+    if (cur.length) {
+      const last = cur[cur.length - 1];
+      const gap = w.start - last.end;
+      const hard = cur.length >= hardWords || chars + len > hardChars;
+      const sentence = SENTENCE_END.test(last.text);
+      const pause = gap > 0.45;
+      const clause = CLAUSE_END.test(last.text) && (cur.length >= softWords || chars >= softChars);
+      if (hard || sentence || pause || clause) flush();
     }
     cur.push(w);
-    chars += len;
-    if (SENTENCE_END.test(w.text)) {
-      groups.push(cur);
-      cur = [];
-      chars = 0;
-    }
+    chars += w.text.length + (cur.length > 1 ? 1 : 0);
+    if (SENTENCE_END.test(w.text)) flush();
   }
-  if (cur.length) groups.push(cur);
+  flush();
 
   const pages: CaptionPage[] = groups.map((g) => {
     const known = g.map((w) => w.confidence).filter((c): c is number => c !== null);
-    const phrase = !known.length || known.reduce((a, b) => a + b, 0) / known.length < 0.55;
+    const reliable = g.filter((w) => w.reliable).length / g.length >= 0.6;
+    const phrase = !reliable || !known.length || known.reduce((a, b) => a + b, 0) / known.length < 0.55;
     const fromFrame = Math.round(g[0].start * fps);
     const toFrame = Math.round(g[g.length - 1].end * fps);
     return {

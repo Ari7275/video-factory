@@ -75,6 +75,18 @@ export function GenerationSettingsForm({
             ]}
           />
         </Field>
+        <Field label="Animation density" hint="Automatic chooses a count from the video. Custom sets a maximum. You do not have to pick a number.">
+          <Segmented
+            value={value.animationDensity ?? 'automatic'}
+            onChange={(v) => set('animationDensity', v)}
+            options={[
+              { value: 'automatic', label: 'Auto' },
+              { value: 'minimal', label: 'Minimal' },
+              { value: 'rich', label: 'Rich' },
+              { value: 'custom', label: 'Custom' },
+            ]}
+          />
+        </Field>
         <Field label="Final export">
           <Segmented
             value={value.finalResolution}
@@ -86,6 +98,18 @@ export function GenerationSettingsForm({
           />
         </Field>
       </div>
+
+      {value.animationDensity === 'custom' ? (
+        <Field label="Maximum animations" hint="Safety ceiling is 24. The edit uses fewer when the video does not need them.">
+          <Input
+            type="number"
+            min={0}
+            max={24}
+            value={value.maxAnimations ?? 8}
+            onChange={(e) => set('maxAnimations', Math.max(0, Math.min(24, Number(e.target.value) || 0)))}
+          />
+        </Field>
+      ) : null}
 
       <Field
         label="Editing operations"

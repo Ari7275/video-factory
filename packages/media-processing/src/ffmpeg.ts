@@ -1,3 +1,6 @@
+import { randomUUID } from 'node:crypto';
+import { copyFile, mkdir, rm } from 'node:fs/promises';
+import path from 'node:path';
 import { MediaProbeSchema, type MediaProbe, type SilenceInterval } from '@vf/contracts';
 import { runProcess, ProcessError } from './process';
 
@@ -471,6 +474,32 @@ export async function buildContactSheet(
     ['-framerate', '1', '-i', `${workDir}/frame-%02d.jpg`, '-vf', `tile=${opts.columns}x${rows}:padding=6:color=black`, '-frames:v', '1', '-q:v', '4', output],
     { signal: opts.signal, timeoutMs: 60_000 },
   );
+}
+
+/** Tiles already-rendered stills into one contact sheet, left to right, then top to bottom. */
+export async function tileImages(tools: MediaTools, images: string[], output: string, columns: number, signal?: AbortSignal) {
+  if (!images.length) return;
+  if (images.length === 1) {
+    await runFfmpeg(tools, ['-i', images[0], '-q:v', '4', output], { signal, timeoutMs: 60_000 });
+    return;
+  }
+  const cols = Math.max(1, Math.min(columns, images.length));
+  const rows = Math.ceil(images.length / cols);
+  // `tile` reads frames from one input. Separate `-i` files leave every cell but the first empty.
+  const work = path.join(path.dirname(output), `.tile-${randomUUID()}`);
+  await mkdir(work, { recursive: true });
+  try {
+    for (let i = 0; i < images.length; i++) {
+      await copyFile(images[i], path.join(work, `frame-${String(i + 1).padStart(2, '0')}.png`));
+    }
+    await runFfmpeg(
+      tools,
+      ['-framerate', '1', '-start_number', '1', '-i', path.join(work, 'frame-%02d.png'), '-vf', `tile=${cols}x${rows}:padding=8:color=0x111111`, '-frames:v', '1', '-q:v', '4', output],
+      { signal, timeoutMs: 60_000 },
+    );
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
 }
 
 export async function remuxFaststart(tools: MediaTools, input: string, output: string, signal?: AbortSignal) {

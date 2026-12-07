@@ -4,7 +4,10 @@ import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { assertUuid, UnsafePathError, WorkspaceService } from '../src/common/workspace.service';
 import { hashObject, stableStringify } from '../src/common/hash';
-import { stagesForKind } from '../src/pipeline/jobs.service';
+import { repairOutcomeFromLog, stagesForKind } from '../src/pipeline/jobs.service';
+import { STAGE_DEFINITIONS } from '../src/pipeline/stages';
+import { claimAiCall } from '../src/pipeline/ai-session';
+import { AiProviderError } from '@vf/ai-provider';
 
 const root = mkdtempSync(path.join(tmpdir(), 'vf-ws-'));
 process.env.VF_WORKSPACE = root;
@@ -52,5 +55,31 @@ describe('pipeline stage selection', () => {
     expect(stagesForKind('generate')).toHaveLength(17);
     expect(stagesForKind('generate')).toContain('quality_review');
     expect(stagesForKind('transcribe')).toContain('analyze_visual');
+  });
+
+  it('keeps source-analysis stages cacheable while later editorial stages move', () => {
+    const versions = Object.fromEntries(STAGE_DEFINITIONS.map((s) => [s.name, s.version]));
+    expect(versions.normalize).toBe(2);
+    expect(versions.transcribe).toBe(2);
+    expect(versions.extract_audio).toBe(2);
+    expect(versions.plan).toBeGreaterThanOrEqual(5);
+    expect(versions.validate_plan).toBeGreaterThanOrEqual(4);
+    expect(versions.timeline).toBeGreaterThanOrEqual(4);
+  });
+});
+
+describe('AI invocation budget', () => {
+  it('stops at the shared job limit and does not consume the refused call', () => {
+    const calls = { n: 0 };
+    for (let i = 0; i < 4; i++) calls.n = claimAiCall(calls.n, 4);
+    expect(calls.n).toBe(4);
+    expect(() => claimAiCall(calls.n, 4)).toThrow(AiProviderError);
+    expect(calls.n).toBe(4);
+  });
+
+  it('reads a rejected repair from an older job log', () => {
+    const line = JSON.stringify({ message: 'Repair was not applied: Codex output failed schema validation:\n- graphics: Too big: expected array to have <=8 items' });
+    expect(repairOutcomeFromLog(`${line}\n`)).toContain('<=8 items');
+    expect(repairOutcomeFromLog('{"message":"Job completed successfully."}')).toBeNull();
   });
 });

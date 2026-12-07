@@ -135,7 +135,7 @@ export function VideoFactoryComposition(props: Timeline) {
   };
   const letterbox = styleLook && preset.letterbox && width > height ? height * 0.06 : 0;
   const layout = props.layout ?? 'single';
-  const graphics = props.graphics ?? [];
+  const graphics = (props.graphics ?? []).filter((g) => g.enabled !== false);
 
   return (
     <AbsoluteFill style={{ backgroundColor: '#000' }}>

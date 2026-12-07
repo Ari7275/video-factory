@@ -23,8 +23,9 @@ be turned off in Settings; the plan is then less aware of the picture, and a rev
 frames is not a visual review. The original file is not uploaded as a whole. Authentication
 tokens are never read or stored by Video Factory.
 
-A job may make one planning request, one preview review, and one repair, and those calls share
-a limit (four attempts by default, including retries). Account usage is read from the Codex app
+A job may make one planning request, one preview review, and one localized repair, and those calls share
+a limit (four attempts by default, including retries). The repair changes the scenes a finding names.
+It does not regenerate the whole plan. Account usage is read from the Codex app
 server with `account/rateLimits/read` and does not start a generation. The AI Usage page shows
 that account window next to the invocations this app actually recorded. Token counts are not the
 same thing as the subscription percentage. Re-exporting an unchanged version does not call the AI.

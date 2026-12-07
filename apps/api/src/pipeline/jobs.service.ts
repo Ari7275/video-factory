@@ -1,7 +1,7 @@
 import { Injectable, Logger, OnApplicationBootstrap, OnApplicationShutdown } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { appendFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { Subject, filter, interval, map, merge, Observable, from } from 'rxjs';
@@ -13,9 +13,11 @@ import {
   type JobDto,
   type JobEvent,
   type JobKind,
+  type JobQualityDto,
   type StageDto,
   type StageName,
 } from '@vf/contracts';
+import { qualityLabel, type QualityState } from '@vf/video-engine';
 import { AiProviderError } from '@vf/ai-provider';
 import {
   ProcessingStageEntity,
@@ -33,6 +35,54 @@ import { STAGE_DEFINITIONS } from './stages';
 import type { StageContext, StageResult } from './types';
 
 const STAGE_META = new Map(STAGES.map((s, i) => [s.name, { ...s, order: i }]));
+
+/** Older jobs stored only a finding count. The job log still records a rejected repair. */
+export function repairOutcomeFromLog(text: string): string | null {
+  const line = text.split('\n').find((entry) => entry.includes('Repair was not applied'));
+  if (!line) return null;
+  try {
+    const message = String((JSON.parse(line) as { message?: string }).message ?? '');
+    const detail = message.replace(/^Repair was not applied:\s*/, '').replace(/\s+/g, ' ').trim();
+    return detail ? detail.slice(0, 240) : 'Repair was not applied.';
+  } catch {
+    return 'Repair was not applied.';
+  }
+}
+
+function qualityForJob(
+  status: string,
+  rows: { name: string; summary: string | null; outputs: Record<string, unknown> | null }[],
+  legacy?: { findings: JobQualityDto['findings']; repairOutcome: string | null },
+): JobQualityDto | null {
+  if (status === 'queued' || status === 'running') return { state: 'processing', label: qualityLabel('processing'), summary: null, findings: [], coverage: null, repair: null };
+  if (status === 'failed') return { state: 'failed', label: qualityLabel('failed'), summary: null, findings: [], coverage: null, repair: null };
+  const review = rows.find((r) => r.name === 'quality_review');
+  const stored = review?.outputs?.quality as JobQualityDto | undefined;
+  if (stored?.state && stored.label) return stored;
+  if (status !== 'succeeded' || !review?.outputs) return null;
+  const outputs = review.outputs as { skipped?: string; compliant?: boolean; findings?: number; repaired?: boolean; framesSent?: number };
+  const blocking = typeof outputs.findings === 'number' ? outputs.findings : 0;
+  const repairFailed = !!legacy?.repairOutcome && !outputs.repaired;
+  const state: QualityState = outputs.skipped
+    ? 'unavailable'
+    : repairFailed
+      ? 'repair_failed'
+      : outputs.compliant && blocking === 0
+        ? 'passed'
+        : 'unresolved';
+  return {
+    state,
+    label: qualityLabel(state),
+    summary: review.summary,
+    findings: legacy?.findings ?? [],
+    coverage: outputs.framesSent ? { graphics: 0, reviewed: 0, complete: false, note: `${outputs.framesSent} frames were sent. Per-graphic coverage was not recorded for this version.` } : null,
+    repair: {
+      attempted: !!outputs.repaired || repairFailed,
+      applied: !!outputs.repaired,
+      outcome: legacy?.repairOutcome ?? (outputs.repaired ? 'A repaired plan was applied.' : 'No repaired plan was applied.'),
+    },
+  };
+}
 const ACTIVE_JOB_STATUSES = ['queued', 'running'] as const;
 
 export function stagesForKind(kind: JobKind): StageName[] {
@@ -238,6 +288,31 @@ export class JobsService implements OnApplicationBootstrap, OnApplicationShutdow
     return this.toDto(job, rows);
   }
 
+  /** Findings and a rejected repair from a job that finished before quality was stored on the stage. */
+  private legacyReview(job: RenderJobEntity, rows: ProcessingStageEntity[]): { findings: JobQualityDto['findings']; repairOutcome: string | null } | undefined {
+    const review = rows.find((r) => r.name === 'quality_review');
+    if (!review?.inputHash || review.outputs?.quality) return undefined;
+    let findings: JobQualityDto['findings'] = [];
+    const file = path.join(this.ws.stageDir(job.projectId, 'quality_review', review.inputHash), 'review.json');
+    if (existsSync(file)) {
+      try {
+        const raw = JSON.parse(readFileSync(file, 'utf8')) as { findings?: { severity?: string; description?: string; timestampSec?: number | null; sceneId?: string | null; repairable?: boolean }[] };
+        findings = (raw.findings ?? []).slice(0, 12).map((f) => ({
+          severity: f.severity ?? 'warning',
+          description: (f.description ?? '').slice(0, 400),
+          timestampSec: typeof f.timestampSec === 'number' ? f.timestampSec : null,
+          targetId: f.sceneId ?? null,
+          repairable: f.repairable !== false,
+        }));
+      } catch {
+        findings = [];
+      }
+    }
+    const logFile = this.ws.jobLog(job.projectId, job.id);
+    const repairOutcome = existsSync(logFile) ? repairOutcomeFromLog(readFileSync(logFile, 'utf8')) : null;
+    return { findings, repairOutcome };
+  }
+
   toDto(job: RenderJobEntity, rows: ProcessingStageEntity[]): JobDto {
     return {
       id: job.id,
@@ -268,6 +343,7 @@ export class JobsService implements OnApplicationBootstrap, OnApplicationShutdow
           summary: r.summary,
         }),
       ),
+      quality: qualityForJob(job.status, rows, this.legacyReview(job, rows)),
     };
   }
 

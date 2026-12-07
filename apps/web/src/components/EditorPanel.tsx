@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Player, type PlayerRef } from '@remotion/player';
 import { Clapperboard, Eye, Film, Layers, Pencil, Save, Trash2, Undo2 } from 'lucide-react';
 import { VideoFactoryComposition } from '@vf/motion-library';
-import { OPERATION_META, type AiEditPlan, type Timeline, type VersionDto } from '@vf/contracts';
+import { graphicLabel, OPERATION_META, type AiEditPlan, type Timeline, type TimelineGraphic, type VersionDto } from '@vf/contracts';
 import { api } from '@/lib/api';
 import { cn, formatDuration } from '@/lib/utils';
 import { Badge, Button, Card, CardContent, CardDescription, CardHeader, CardTitle, EmptyState, ErrorBanner, Input, Segmented } from './ui';
@@ -80,6 +80,26 @@ function TimelineTracks({ timeline, frame, onSeek }: { timeline: Timeline; frame
               />
             );
           })}
+        </Track>
+        <Track label="Graphics">
+          {(timeline.graphics ?? []).map((g) => (
+            <div
+              key={g.id}
+              title={`${graphicLabel(g)} · ${g.background}`}
+              onMouseDown={(e) => {
+                e.stopPropagation();
+                onSeek(g.fromFrame);
+              }}
+              className={cn(
+                'absolute inset-y-0.5 cursor-pointer overflow-hidden rounded-sm px-1 text-[10px] leading-6 font-medium text-black',
+                g.enabled === false ? 'bg-slate-500/40 line-through' : g.background === 'transparent' ? 'bg-lime-300/80' : 'bg-indigo-300/90',
+              )}
+              style={{ left: pct(g.fromFrame), width: pct(g.durationInFrames) }}
+              dir="auto"
+            >
+              {graphicLabel(g)}
+            </div>
+          ))}
         </Track>
         <Track label="Motion">
           {timeline.overlays.map((o) => (
@@ -202,6 +222,63 @@ function SceneList({ timeline, plan, draft, setDraft, onSeek }: {
   );
 }
 
+function graphicKind(g: TimelineGraphic): string {
+  if (g.background === 'solid') return 'Full-screen';
+  if (g.background === 'dim') return 'Dimmed footage';
+  return 'Transparent overlay';
+}
+
+function GraphicList({ timeline, draft, setDraft, onSeek }: {
+  timeline: Timeline;
+  draft: AiEditPlan | null;
+  setDraft: (p: AiEditPlan) => void;
+  onSeek: (f: number) => void;
+}) {
+  const graphics = timeline.graphics ?? [];
+  if (!graphics.length) return <p className="text-xs text-muted-foreground">No custom graphics in this version.</p>;
+  return (
+    <div className="flex flex-col gap-1.5">
+      {graphics.map((g) => {
+        const planned = draft?.graphics.find((x) => x.id === g.id);
+        const removed = draft ? !planned : false;
+        const disabled = planned ? planned.enabled === false : g.enabled === false;
+        const tracks = g.elements.reduce((n, e) => n + e.tracks.length, 0);
+        const start = g.fromFrame / timeline.fps;
+        const dur = g.durationInFrames / timeline.fps;
+        return (
+          <div key={g.id} className={cn('rounded-md border border-border bg-background/40 p-2.5', (removed || disabled) && 'opacity-50')}>
+            <div className="flex items-center gap-2">
+              <button className="cursor-pointer font-mono text-[11px] text-muted-foreground hover:text-foreground" onClick={() => onSeek(g.fromFrame)}>
+                {formatDuration(start)}–{formatDuration(start + dur)}
+              </button>
+              <Badge>{graphicKind(g)}</Badge>
+              <Badge tone="neutral">{g.background}</Badge>
+              {disabled ? <Badge tone="warning">disabled</Badge> : null}
+              {draft && planned ? (
+                <div className="ml-auto flex gap-1">
+                  <Button size="sm" variant="ghost" onClick={() => setDraft({ ...draft, graphics: draft.graphics.map((x) => (x.id === g.id ? { ...x, enabled: x.enabled === false } : x)) })}>
+                    {disabled ? 'Enable' : 'Disable'}
+                  </Button>
+                  <Button size="icon-sm" variant="ghost" aria-label="Remove graphic" onClick={() => setDraft({ ...draft, graphics: draft.graphics.filter((x) => x.id !== g.id) })}>
+                    <Trash2 />
+                  </Button>
+                </div>
+              ) : null}
+            </div>
+            <p className="mt-1 text-sm" dir="auto">
+              {graphicLabel(planned ?? g)}
+            </p>
+            <p className="text-[11px] text-muted-foreground">
+              {dur.toFixed(1)}s · {g.elements.length} elements{tracks ? ` · ${tracks} animation tracks` : ''}
+              {g.color ? ` · ${g.color}` : ''}
+            </p>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 export function EditorPanel({ version }: { version: VersionDto }) {
   const qc = useQueryClient();
   const ready = version.artifacts.some((a) => a.name === 'final.mp4' || a.name === 'preview.mp4');
@@ -301,7 +378,7 @@ export function EditorPanel({ version }: { version: VersionDto }) {
             <CardHeader>
               <CardTitle>Timeline</CardTitle>
               <CardDescription>
-                {formatDuration(t.durationInFrames / t.fps)} · {t.cuts.length} cuts · {t.overlays.length} motion scenes · {t.zooms.length} zooms · click to seek
+                {formatDuration(t.durationInFrames / t.fps)} · {t.cuts.length} cuts · {(t.graphics ?? []).filter((g) => g.enabled !== false).length} graphics · {t.overlays.length} motion scenes · {t.zooms.length} zooms · click to seek
               </CardDescription>
             </CardHeader>
             <CardContent>
@@ -313,7 +390,7 @@ export function EditorPanel({ version }: { version: VersionDto }) {
           <CardHeader className="flex-row items-start justify-between">
             <div>
               <CardTitle>Scenes</CardTitle>
-              <CardDescription>Optional: tweak or remove motion scenes, then apply to render a new version.</CardDescription>
+              <CardDescription>Inspect, disable, or remove a graphic or motion scene, then apply to render a new version.</CardDescription>
             </div>
             {dirty ? (
               <div className="flex gap-2">
@@ -328,7 +405,18 @@ export function EditorPanel({ version }: { version: VersionDto }) {
           </CardHeader>
           <CardContent>
             {saveError ? <ErrorBanner title="Could not apply changes" message={saveError} /> : null}
-            {t ? <SceneList timeline={t} plan={planQ.data?.plan ?? null} draft={draft} setDraft={setDraft} onSeek={seek} /> : null}
+            {t ? (
+              <div className="flex flex-col gap-4">
+                <div>
+                  <p className="mb-1.5 text-xs font-medium uppercase tracking-wider text-muted-foreground">Custom graphics</p>
+                  <GraphicList timeline={t} draft={draft} setDraft={setDraft} onSeek={seek} />
+                </div>
+                <div>
+                  <p className="mb-1.5 text-xs font-medium uppercase tracking-wider text-muted-foreground">Motion scenes</p>
+                  <SceneList timeline={t} plan={planQ.data?.plan ?? null} draft={draft} setDraft={setDraft} onSeek={seek} />
+                </div>
+              </div>
+            ) : null}
           </CardContent>
         </Card>
         {planQ.data ? (

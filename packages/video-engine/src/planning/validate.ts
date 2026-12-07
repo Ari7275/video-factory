@@ -1,4 +1,5 @@
 import {
+  ABSOLUTE_MAX_GRAPHICS,
   ICON_NAMES,
   OPERATION_IDS,
   sanitizeColor,
@@ -16,6 +17,9 @@ import {
   type TranscriptData,
   type ValidationIssue,
 } from '@vf/contracts';
+import { resolveAnimationBudget } from './budget';
+import { applyTranscriptCorrections } from './corrections';
+import { fitGraphicsToSafeArea } from './layout';
 
 export interface ValidatedPlan {
   plan: AiEditPlan;
@@ -28,6 +32,8 @@ export interface MediaFacts {
   hasAudio: boolean;
   /** Transcript, possibly empty when transcription was skipped or no speech exists. */
   transcript: TranscriptData;
+  width?: number;
+  height?: number;
 }
 
 const ICONS = new Set<string>(ICON_NAMES);
@@ -35,17 +41,23 @@ const ICONS = new Set<string>(ICON_NAMES);
 function repairGraphics(
   input: Graphic[],
   enabled: boolean,
+  maxGraphics: number,
   segments: { start: number; end: number }[],
   dur: number,
+  frame: { width: number; height: number; captions: boolean },
   add: (level: ValidationIssue['level'], code: string, message: string) => void,
 ): Graphic[] {
   if (!enabled) {
     if (input.length) add('info', 'GRAPHICS_DISABLED', 'Custom graphics were removed because animations and illustrations are off.');
     return [];
   }
+  const cap = Math.min(ABSOLUTE_MAX_GRAPHICS, Math.max(0, maxGraphics));
+  if (input.length > cap) {
+    add('warning', 'GRAPHICS_BUDGET', `${input.length} graphics were planned and the budget is ${cap}. Extras were dropped.`);
+  }
   const keptOverlap = (a: number, b: number) => segments.reduce((sum, s) => sum + Math.max(0, Math.min(b, s.end) - Math.max(a, s.start)), 0);
   const out: Graphic[] = [];
-  for (const g of input.slice(0, 8)) {
+  for (const g of input.slice(0, cap)) {
     let a = clamp(g.start, 0, dur);
     let b = clamp(g.end, 0, dur);
     if (a > b) [a, b] = [b, a];
@@ -76,6 +88,8 @@ function repairGraphics(
         path,
         icon,
         text: raw.text?.slice(0, 240) ?? null,
+        fontSize: raw.type === 'text' || raw.type === 'math' ? Math.max(raw.text?.trim() ? 0.026 : 0, raw.fontSize) : raw.fontSize,
+        strokeWidth: raw.stroke && raw.strokeWidth > 0 ? Math.max(0.006, raw.strokeWidth) : raw.strokeWidth,
         tracks: raw.tracks.slice(0, 6).map((tr) => ({
           prop: tr.prop,
           keys: tr.keys
@@ -86,9 +100,12 @@ function repairGraphics(
       });
     }
     if (!elements.length) continue;
-    out.push({ ...g, start: round(a), end: round(b), color: sanitizeColor(g.color), elements });
+    out.push({ ...g, start: round(a), end: round(b), color: sanitizeColor(g.color), elements, enabled: g.enabled !== false });
   }
-  return out;
+  const fitted = fitGraphicsToSafeArea(out, frame);
+  if (fitted.moved.length) add('info', 'LAYOUT_CAPTION_SAFE', `Moved graphic text out of the caption band: ${fitted.moved.slice(0, 8).join(', ')}.`);
+  if (fitted.unresolved.length) add('warning', 'LAYOUT_CAPTION', `Graphic text still meets the caption band after the layout pass: ${fitted.unresolved.slice(0, 8).join(', ')}.`);
+  return fitted.graphics;
 }
 
 const MIN_SEGMENT_SEC = 0.25;
@@ -130,7 +147,12 @@ export function resolveOperations(planOps: PlanOperations, settings: GenerationS
  * and repairs what can be repaired safely (clamping, merging, trimming, dropping content that
  * belongs to disabled operations). Anything unrecoverable is reported as an error.
  */
-export function validateAndRepairPlan(input: AiEditPlan, media: MediaFacts, settings: GenerationSettings): ValidatedPlan {
+export function validateAndRepairPlan(
+  input: AiEditPlan,
+  media: MediaFacts,
+  settings: GenerationSettings,
+  opts: { instructions?: string } = {},
+): ValidatedPlan & { transcript: TranscriptData } {
   const issues: ValidationIssue[] = [];
   const add = (level: ValidationIssue['level'], code: string, message: string) => issues.push({ level, code, message });
   const dur = media.durationSec;
@@ -300,8 +322,16 @@ export function validateAndRepairPlan(input: AiEditPlan, media: MediaFacts, sett
     add('info', 'SFX_DEFAULTED', 'Sound effects are enabled; added accents on overlay entrances.');
   }
 
-  // Captions highlights (word indices).
-  const highlightWords = ops.captions ? [...new Set(input.highlightWords.filter((i) => i >= 0 && i < words.length && inKept(words[i].start)))].sort((a, b) => a - b) : [];
+  const corrections = applyTranscriptCorrections(media.transcript, input.corrections ?? [], input.highlightWords, {
+    fromScript: !!settings.originalScript?.trim(),
+  });
+  if (corrections.applied) {
+    add('info', 'TRANSCRIPT_CORRECTED', `Applied ${corrections.applied} transcript correction${corrections.applied === 1 ? '' : 's'}${corrections.uncertainWords.length ? `, ${corrections.uncertainWords.length} flagged for review` : ''}.`);
+  }
+  const correctedWords = corrections.transcript.words;
+  const highlightWords = ops.captions
+    ? [...new Set(corrections.highlightWords.filter((i) => i >= 0 && i < correctedWords.length && inKept(correctedWords[i].start)))].sort((a, b) => a - b)
+    : [];
 
   // Music and color.
   let musicMood = ops.music ? input.musicMood : 'none';
@@ -337,7 +367,20 @@ export function validateAndRepairPlan(input: AiEditPlan, media: MediaFacts, sett
     add('info', 'LAYOUT_DISABLED', 'Split screen and picture-in-picture are not part of this edit.');
   }
 
-  const graphics = repairGraphics(input.graphics ?? [], ops.animations || ops.illustrations, segments, dur, add);
+  const budget = resolveAnimationBudget(settings, {
+    durationSec: dur,
+    instructions: opts.instructions ?? '',
+    graphicsEnabled: !!(ops.animations || ops.illustrations),
+  });
+  const graphics = repairGraphics(
+    input.graphics ?? [],
+    ops.animations || ops.illustrations,
+    budget.maxGraphics,
+    segments,
+    dur,
+    { width: media.width ?? 0, height: media.height ?? 0, captions: ops.captions },
+    add,
+  );
 
   const plan: AiEditPlan = {
     ...input,
@@ -349,6 +392,7 @@ export function validateAndRepairPlan(input: AiEditPlan, media: MediaFacts, sett
     overlays,
     layout,
     graphics,
+    corrections: input.corrections ?? [],
     zooms,
     transition,
     soundEffects,
@@ -359,6 +403,7 @@ export function validateAndRepairPlan(input: AiEditPlan, media: MediaFacts, sett
   };
   return {
     plan,
+    transcript: corrections.transcript,
     report: {
       valid: !issues.some((i) => i.level === 'error'),
       issues,

@@ -1,4 +1,4 @@
-import type { TranscriptData, TranscriptWord } from '@vf/contracts';
+import type { TranscriptCorrection, TranscriptData, TranscriptWord } from '@vf/contracts';
 import { buildSegments } from './segments';
 
 /** Lowercases and strips punctuation and Hebrew diacritics for fuzzy comparison. */
@@ -131,4 +131,31 @@ export function correctTranscriptWithScript(transcript: TranscriptData, script: 
     transcript: { ...transcript, words, segments: buildSegments(words), correctedFromScript: true },
     replaced,
   };
+}
+
+/**
+ * Script alignment as patches, so the raw word list can stay intact.
+ * Only a close spelling match is rewritten. Insertions in the speech are kept.
+ * A weak match is left alone so a real deviation from the script survives.
+ */
+export function scriptCorrectionPatches(transcript: TranscriptData, script: string): TranscriptCorrection[] {
+  const tokens = tokenizeScript(script);
+  if (!tokens.length || !transcript.words.length) return [];
+  const mapping = alignTokens(transcript.words.map((w) => w.text), tokens);
+  const patches: TranscriptCorrection[] = [];
+  for (let i = 0; i < transcript.words.length; i++) {
+    const j = mapping[i];
+    if (j < 0) continue;
+    const candidate = tokens[j];
+    const sim = similarity(transcript.words[i].text, candidate);
+    if (sim < 0.55 || candidate === transcript.words[i].text) continue;
+    patches.push({
+      startWord: i,
+      endWord: i,
+      text: [candidate],
+      confidence: sim >= 0.8 ? 'high' : 'uncertain',
+      reason: 'Aligned with the supplied script',
+    });
+  }
+  return patches;
 }

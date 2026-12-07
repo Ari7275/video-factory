@@ -156,7 +156,7 @@ export function buildTimeline(input: BuildTimelineInput): BuiltTimeline {
       const to = Math.min(totalFrames, Math.max(from + 2, toFrame(g.end)));
       if (to - from < 2 || from >= totalFrames) return [];
       const { start: _start, end: _end, ...rest } = g;
-      return [{ ...rest, fromFrame: from, durationInFrames: to - from }];
+      return [{ ...rest, enabled: g.enabled !== false, fromFrame: from, durationInFrames: to - from }];
     }),
     layout: plan.layout ?? 'single',
     showProgressBar: ops.animations && plan.progressBar,
@@ -164,23 +164,4 @@ export function buildTimeline(input: BuildTimelineInput): BuiltTimeline {
   return { timeline, words: timedWords };
 }
 
-/**
- * Frames a reviewer should see. Graphics are sampled near the end, after
- * keyframes (t is 0–1 over the graphic) have drawn. Overlays use the middle.
- */
-export function reviewSampleFrames(timeline: {
-  durationInFrames: number;
-  overlays: { fromFrame: number; durationInFrames: number }[];
-  graphics?: { fromFrame: number; durationInFrames: number }[];
-}): number[] {
-  const at = (from: number, duration: number, frac: number) => {
-    if (duration <= 1) return from;
-    return Math.min(from + duration - 1, from + Math.max(1, Math.round((duration - 1) * frac)));
-  };
-  const frames = [
-    ...timeline.overlays.slice(0, 4).map((o) => at(o.fromFrame, o.durationInFrames, 0.5)),
-    ...(timeline.graphics ?? []).slice(0, 4).map((g) => at(g.fromFrame, g.durationInFrames, 0.96)),
-  ];
-  if (!frames.length) frames.push(Math.min(timeline.durationInFrames - 1, Math.round(timeline.durationInFrames / 2)));
-  return [...new Set(frames.map((f) => Math.max(0, f)))].slice(0, 6);
-}
+export { reviewSampleFrames } from '../planning/review-samples';

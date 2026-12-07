@@ -8,4 +8,6 @@ export * from './stages';
 export * from './api';
 export * from './presets';
 export * from './review';
+export * from './repair';
+export * from './design';
 export * from './usage';

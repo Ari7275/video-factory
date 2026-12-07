@@ -102,7 +102,7 @@ export function ProcessingView({ projectId, initialJob }: { projectId: string; i
             <div className="flex items-center gap-2">
               <p className="text-sm font-semibold">
                 {job.status === 'succeeded'
-                  ? 'Edit complete'
+                  ? (job.quality?.label ?? 'Render completed')
                   : job.status === 'failed'
                     ? 'Processing failed'
                     : job.status === 'cancelled'
@@ -148,6 +148,36 @@ export function ProcessingView({ projectId, initialJob }: { projectId: string; i
             </Button>
           ) : null}
         </ErrorBanner>
+      ) : null}
+
+      {job.status === 'succeeded' && job.quality ? (
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle className="flex items-center gap-2">
+              Editorial review <Badge tone={job.quality.state === 'passed' ? 'success' : job.quality.state === 'repair_failed' ? 'danger' : 'warning'}>{job.quality.label}</Badge>
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-2 text-sm">
+            {job.quality.summary ? <p>{job.quality.summary}</p> : null}
+            {job.quality.coverage ? <p className="text-xs text-muted-foreground">{job.quality.coverage.note}</p> : null}
+            {job.quality.repair ? (
+              <p className="text-xs text-muted-foreground">
+                Repair {job.quality.repair.attempted ? (job.quality.repair.applied ? 'applied' : 'not applied') : 'not needed'}: {job.quality.repair.outcome}
+              </p>
+            ) : null}
+            {job.quality.findings.length ? (
+              <ul className="flex flex-col gap-1.5 text-xs">
+                {job.quality.findings.map((f, i) => (
+                  <li key={i} className={f.severity === 'error' ? 'text-destructive' : f.severity === 'warning' ? 'text-warning' : 'text-muted-foreground'}>
+                    {f.severity}
+                    {f.timestampSec !== null ? ` · ${f.timestampSec.toFixed(1)}s` : ''}
+                    {f.targetId ? ` · ${f.targetId}` : ''}: {f.description}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </CardContent>
+        </Card>
       ) : null}
 
       <div className="grid gap-5 xl:grid-cols-[minmax(0,420px)_minmax(0,1fr)]">

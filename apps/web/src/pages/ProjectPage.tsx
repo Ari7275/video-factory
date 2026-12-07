@@ -131,7 +131,9 @@ export function ProjectPage() {
       <PageHeader
         title={
           <span className="flex items-center gap-3" dir="auto">
-            {p.name} <StatusBadge status={p.status} />
+            {p.name}{' '}
+            <StatusBadge status={p.status === 'completed' && shownJob?.quality && shownJob.quality.state !== 'passed' && shownJob.quality.state !== 'processing' ? 'rendered' : p.status} />
+            {p.status === 'completed' && shownJob?.quality && shownJob.quality.state !== 'processing' ? <StatusBadge status={shownJob.quality.state} /> : null}
           </span>
         }
         description={

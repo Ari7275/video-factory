@@ -75,8 +75,8 @@ composition or audio mix.
 | 11 | captions        | version | `captions.srt` whenever there is speech; burned-in pages only with the captions operation. *Skipped* without speech |
 | 12 | audio_mix       | version | `base.mp4`: cut video; audio untouched unless audio processing is applied; optional ducked music and sound effects |
 | 13 | preview         | version | `preview.mp4` (short side 720) + stills of overlays and graphics  |
-| 14 | quality_review  | version | `review.json`. Optional Codex look at preview frames, then at most one repaired plan. Skipped when review is off, and not repeated after a repair |
-| 15 | validate_render | version | codecs, duration, black frames compared to the source, audibility when the edit has audio |
+| 14 | quality_review  | version | `review.json`. Samples every custom graphic, then at most one localized repair patch. A finished render is not a passed review. Not repeated after a repair |
+| 15 | validate_render | version | codecs, duration, unexpected blank frames (dark graphic backgrounds and fades are explained), audibility when the edit has audio |
 | 16 | final_render    | version | `final.mp4` (short side 1080), CRF 18, fast-start remux           |
 | 17 | export          | version | artifacts copied to `versions/<versionId>/`. No AI call           |
 

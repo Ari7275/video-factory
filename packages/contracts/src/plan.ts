@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { GraphicSchema } from './graphics';
-import { OPERATION_IDS, ResolvedLanguageSchema, type OperationId } from './settings';
+import { ABSOLUTE_MAX_GRAPHICS, OPERATION_IDS, ResolvedLanguageSchema, type OperationId } from './settings';
+import { TranscriptCorrectionSchema } from './transcript';
 
 /**
  * Declarative motion scene vocabulary. The AI may only pick from these types;
@@ -86,7 +87,16 @@ export const AiEditPlanSchema = z.object({
    * Original diagrams built from primitives. Empty unless the instructions ask for a custom
    * illustration. Template overlays stay available for titles and cards.
    */
-  graphics: z.array(GraphicSchema).max(8).default([]),
+  /**
+   * Original diagrams built from primitives. The array ceiling is a safety limit.
+   * The edit's animation budget, which can be lower, is enforced in validation and told to the model.
+   */
+  graphics: z.array(GraphicSchema).max(ABSOLUTE_MAX_GRAPHICS).default([]),
+  /**
+   * Contextual fixes for the raw transcript. Indices refer to the raw word list.
+   * Empty when the recognition looks right.
+   */
+  corrections: z.array(TranscriptCorrectionSchema).max(120).default([]),
   /** Crop focus when reframing to a different aspect ratio. */
   reframeFocus: FocusSchema,
   overlays: z
@@ -116,6 +126,15 @@ export const AiEditPlanSchema = z.object({
   notes: z.string().max(2000),
 });
 export type AiEditPlan = z.infer<typeof AiEditPlanSchema>;
+
+/** Same plan schema with a lower graphics ceiling when the animation budget is below the safety limit. */
+export function planSchemaForBudget(maxGraphics: number) {
+  const cap = Math.max(0, Math.min(ABSOLUTE_MAX_GRAPHICS, Math.floor(maxGraphics)));
+  if (cap === ABSOLUTE_MAX_GRAPHICS) return AiEditPlanSchema;
+  return AiEditPlanSchema.extend({
+    graphics: z.array(GraphicSchema).max(cap).default([]),
+  });
+}
 export type AiOverlay = AiEditPlan['overlays'][number];
 export type AiSegment = AiEditPlan['segments'][number];
 
