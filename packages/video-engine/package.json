@@ -1,0 +1,21 @@
+{
+  "name": "@vf/video-engine",
+  "version": "0.1.0",
+  "private": true,
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -b"
+  },
+  "dependencies": {
+    "@remotion/bundler": "4.0.549",
+    "@remotion/renderer": "4.0.549",
+    "@vf/ai-provider": "workspace:*",
+    "@vf/contracts": "workspace:*",
+    "@vf/motion-library": "workspace:*",
+    "remotion": "4.0.549",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  }
+}

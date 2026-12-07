@@ -1,0 +1,153 @@
+import type { CaptionPage, CutSegment, StylePreset, TranscriptData } from '@vf/contracts';
+import { mapSourceTime, overlapsCuts } from './cuts';
+
+export interface TimedWord {
+  i: number;
+  text: string;
+  start: number;
+  end: number;
+  highlight: boolean;
+}
+
+/** Kept words with their output-time positions. */
+export function mapWordsToOutput(transcript: TranscriptData, cuts: CutSegment[], highlight: Set<number>): TimedWord[] {
+  const out: TimedWord[] = [];
+  for (const w of transcript.words) {
+    if (!w.text.trim()) continue;
+    if (!overlapsCuts(cuts, w.start, Math.max(w.end, w.start + 0.05))) continue;
+    const s = mapSourceTime(cuts, w.start);
+    const e = mapSourceTime(cuts, w.end);
+    if (s === null || e === null) continue;
+    const prev = out[out.length - 1];
+    const start = prev ? Math.max(s, prev.start) : s;
+    out.push({ i: w.i, text: w.text, start, end: Math.max(e, start + 0.08), highlight: highlight.has(w.i) });
+  }
+  return out;
+}
+
+const STRIP_PUNCT = /[.,;:،]+$/u;
+const SENTENCE_END = /[.!?…]["'”״)]*$/u;
+
+export function captionText(text: string, uppercase: boolean): string {
+  const t = text.replace(STRIP_PUNCT, '');
+  return uppercase ? t.toLocaleUpperCase() : t;
+}
+
+export function buildCaptionPages(
+  words: TimedWord[],
+  preset: StylePreset,
+  fps: number,
+  totalFrames: number,
+  density = 1,
+): CaptionPage[] {
+  const maxWords = Math.max(1, Math.round(preset.caption.maxWordsPerPage * density));
+  const maxChars = Math.round(preset.caption.maxCharsPerPage * density);
+  const groups: TimedWord[][] = [];
+  let cur: TimedWord[] = [];
+  let chars = 0;
+  for (let k = 0; k < words.length; k++) {
+    const w = words[k];
+    const len = w.text.length + (cur.length ? 1 : 0);
+    const gap = cur.length ? w.start - cur[cur.length - 1].end : 0;
+    if (cur.length && (cur.length >= maxWords || chars + len > maxChars || gap > 0.5)) {
+      groups.push(cur);
+      cur = [];
+      chars = 0;
+    }
+    cur.push(w);
+    chars += len;
+    if (SENTENCE_END.test(w.text)) {
+      groups.push(cur);
+      cur = [];
+      chars = 0;
+    }
+  }
+  if (cur.length) groups.push(cur);
+
+  const pages: CaptionPage[] = groups.map((g) => ({
+    fromFrame: Math.round(g[0].start * fps),
+    toFrame: Math.round(g[g.length - 1].end * fps),
+    tokens: g.map((w) => ({
+      text: captionText(w.text, false),
+      fromFrame: Math.round(w.start * fps),
+      toFrame: Math.max(Math.round(w.end * fps), Math.round(w.start * fps) + 1),
+      highlight: w.highlight,
+    })),
+  }));
+  // Close small gaps between pages to avoid flicker, and keep pages strictly ordered.
+  for (let k = 0; k < pages.length; k++) {
+    const p = pages[k];
+    const next = pages[k + 1];
+    if (next) {
+      if (next.fromFrame <= p.fromFrame) next.fromFrame = p.fromFrame + 1;
+      const gap = next.fromFrame - p.toFrame;
+      p.toFrame = gap < fps * 0.6 ? next.fromFrame : p.toFrame + Math.round(fps * 0.25);
+      p.toFrame = Math.min(p.toFrame, next.fromFrame);
+    } else {
+      p.toFrame = Math.min(totalFrames, p.toFrame + Math.round(fps * 0.4));
+    }
+    p.toFrame = Math.max(p.toFrame, p.fromFrame + 1);
+    for (const t of p.tokens) t.toFrame = Math.min(t.toFrame, p.toFrame);
+  }
+  return pages.filter((p) => p.fromFrame < totalFrames);
+}
+
+function srtTime(sec: number): string {
+  const ms = Math.max(0, Math.round(sec * 1000));
+  const h = Math.floor(ms / 3_600_000);
+  const m = Math.floor((ms % 3_600_000) / 60_000);
+  const s = Math.floor((ms % 60_000) / 1000);
+  const r = ms % 1000;
+  const pad = (n: number, w = 2) => String(n).padStart(w, '0');
+  return `${pad(h)}:${pad(m)}:${pad(s)},${pad(r, 3)}`;
+}
+
+/** SRT with sentence-sized cues (up to ~42 characters per line, two lines). */
+export function buildSrt(words: TimedWord[], rtl: boolean): string {
+  const cues: TimedWord[][] = [];
+  let cur: TimedWord[] = [];
+  let chars = 0;
+  for (const w of words) {
+    const gap = cur.length ? w.start - cur[cur.length - 1].end : 0;
+    if (cur.length && (chars + w.text.length + 1 > 84 || gap > 0.9)) {
+      cues.push(cur);
+      cur = [];
+      chars = 0;
+    }
+    cur.push(w);
+    chars += w.text.length + 1;
+    if (SENTENCE_END.test(w.text) && chars > 20) {
+      cues.push(cur);
+      cur = [];
+      chars = 0;
+    }
+  }
+  if (cur.length) cues.push(cur);
+  const rle = rtl ? '\u202B' : '';
+  const pdf = rtl ? '\u202C' : '';
+  return (
+    cues
+      .map((c, k) => {
+        const text = c.map((w) => w.text).join(' ');
+        const lines = text.length > 42 ? splitInTwo(text) : [text];
+        return `${k + 1}\n${srtTime(c[0].start)} --> ${srtTime(c[c.length - 1].end)}\n${lines.map((l) => `${rle}${l}${pdf}`).join('\n')}\n`;
+      })
+      .join('\n') + '\n'
+  );
+}
+
+function splitInTwo(text: string): string[] {
+  const mid = Math.floor(text.length / 2);
+  let best = -1;
+  for (let d = 0; d < mid; d++) {
+    if (text[mid + d] === ' ') {
+      best = mid + d;
+      break;
+    }
+    if (text[mid - d] === ' ') {
+      best = mid - d;
+      break;
+    }
+  }
+  return best > 0 ? [text.slice(0, best), text.slice(best + 1)] : [text];
+}

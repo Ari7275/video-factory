@@ -1,0 +1,25 @@
+{
+  "name": "video-factory",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Local-first AI video editing for talking-head reels",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "setup": "bash scripts/setup.sh",
+    "doctor": "node scripts/doctor.mjs",
+    "dev": "node scripts/dev.mjs",
+    "build": "pnpm build:packages && pnpm --filter @vf/api build && pnpm --filter @vf/web build",
+    "build:packages": "tsc -b packages/contracts packages/media-processing packages/transcription packages/ai-provider packages/motion-library packages/video-engine",
+    "typecheck": "pnpm build:packages && pnpm -r --parallel typecheck",
+    "test": "pnpm build:packages && vitest run",
+    "smoke-test": "pnpm build && node scripts/smoke-test.mjs",
+    "start": "node apps/api/dist/main.js"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.0",
+    "typescript": "5.9.3",
+    "vitest": "^5.1.2"
+  }
+}
