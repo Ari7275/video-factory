@@ -1,6 +1,6 @@
 import { NavLink, Outlet } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
-import { Clapperboard, LayoutGrid, Plus, Settings } from 'lucide-react';
+import { Clapperboard, Gauge, LayoutGrid, Plus, Settings } from 'lucide-react';
 import { api } from '@/lib/api';
 import { cn } from '@/lib/utils';
 
@@ -40,6 +40,7 @@ export function AppLayout() {
         <nav className="flex flex-col gap-0.5 px-2">
           <NavItem to="/" end icon={<LayoutGrid />} label="Projects" />
           <NavItem to="/new" icon={<Plus />} label="New project" />
+          <NavItem to="/usage" icon={<Gauge />} label="AI usage" />
           <NavItem to="/settings" icon={<Settings />} label="Settings & health" />
         </nav>
         <div className="mt-auto p-3">

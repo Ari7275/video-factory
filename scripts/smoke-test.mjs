@@ -217,12 +217,29 @@ async function runScenario({ name, sample, instructions, settings, fixture, expe
   if (expectations.durationSec && Math.abs(version.durationSec - expectations.durationSec) > 0.1) {
     fail(`Expected the original duration ${expectations.durationSec}s to be preserved, got ${version.durationSec}s`);
   }
-  if (expectations.onlyOperations) {
+  if (expectations.onlyOperations || expectations.graphics || expectations.forbiddenOperations || expectations.provider) {
     const editPlan = await (await fetch(`${API}/versions/${version.id}/artifacts/edit-plan.json`)).json();
     const applied = Object.entries(editPlan.operations).filter(([, on]) => on).map(([id]) => id);
-    if (applied.join() !== expectations.onlyOperations.join()) fail(`Expected only [${expectations.onlyOperations}] to be applied, got [${applied}]`);
-    const mix = job.stages.find((s) => s.name === 'audio_mix')?.summary ?? '';
-    if (!mix.includes('original audio untouched')) fail(`Expected the original audio to be untouched, got "${mix}"`);
+    if (expectations.onlyOperations && applied.join() !== expectations.onlyOperations.join()) {
+      fail(`Expected only [${expectations.onlyOperations}] to be applied, got [${applied}]`);
+    }
+    if (expectations.onlyOperations || expectations.forbiddenOperations) {
+      const mix = job.stages.find((s) => s.name === 'audio_mix')?.summary ?? '';
+      if (!mix.includes('original audio untouched')) fail(`Expected the original audio to be untouched, got "${mix}"`);
+    }
+    for (const id of expectations.forbiddenOperations ?? []) {
+      if (applied.includes(id)) fail(`Operation "${id}" was applied against the instructions`);
+    }
+    if (expectations.graphics) {
+      const elements = (editPlan.graphics ?? []).flatMap((g) => g.elements ?? []);
+      const drawn = elements.filter((e) => ['rect', 'ellipse', 'line', 'arrow', 'path', 'text', 'chart', 'math'].includes(e.type));
+      if (!editPlan.graphics?.length || drawn.length < 2) fail(`Expected an original diagram in graphics, got ${editPlan.graphics?.length ?? 0} graphics`);
+    }
+    if (expectations.provider) {
+      const summary = job.stages.find((s) => s.name === 'plan')?.summary ?? '';
+      const accepted = expectations.provider.split('|');
+      if (!accepted.some((id) => summary.includes(id))) fail(`Expected the plan stage to use ${expectations.provider}, got "${summary}"`);
+    }
   }
 
   const report = await (await fetch(`${API}/versions/${version.id}/artifacts/validation-report.json`)).json();
@@ -266,10 +283,18 @@ async function main() {
   if (blocking.length) fail(`Missing dependencies: ${blocking.map((c) => `${c.label} (${c.hint ?? c.detail})`).join('; ')}. Run \`pnpm doctor\`.`);
   const useCodex = !flag('--manual') && health.provider.authenticated;
   log(useCodex ? `AI provider: Codex CLI (${health.provider.detail})` : 'AI provider: manual JSON import with a fixture plan');
-  if (!useCodex) await http('PUT', '/settings', { aiProvider: 'manual' });
+  await http('PUT', '/settings', {
+    ...(useCodex ? {} : { aiProvider: 'manual' }),
+    qualityReview: flag('--review'),
+    autoRepair: flag('--repair'),
+    shareSourceFrames: true,
+    sharePreviewFrames: flag('--review'),
+  });
 
   const common = ['final.mp4', 'preview.mp4', 'transcript.json', 'edit-plan.json', 'validation-report.json', 'thumbnail.png'];
-  await runScenario({
+  const only = option('--only');
+  const selected = (name) => !only || name.toLowerCase().includes(only.toLowerCase());
+  if (selected('narrated, full edit')) await runScenario({
     name: 'narrated, full edit',
     sample,
     instructions:
@@ -279,15 +304,32 @@ async function main() {
     fixture: speechFixturePlan,
     expect: { artifacts: [...common, 'captions.srt'] },
   });
-  await runScenario({
+  if (selected('narrated, subtitles only')) await runScenario({
     name: 'narrated, subtitles only',
     sample,
-    instructions: 'Only add subtitles. Keep the original video and audio exactly as they are.',
+    instructions:
+      'Only add subtitles. Do not cut, crop, zoom, adjust colors, change playback speed, add music, or modify the original audio.',
     settings: { language: 'en' },
     fixture: subtitlesFixturePlan,
-    expect: { artifacts: [...common, 'captions.srt'], durationSec: probeDuration(sample), onlyOperations: ['captions'] },
+    expect: { artifacts: [...common, 'captions.srt'], durationSec: probeDuration(sample), onlyOperations: ['captions'], provider: useCodex ? 'codex' : 'import' },
   });
-  await runScenario({
+  if (selected('custom diagram')) await runScenario({
+    name: 'custom diagram',
+    sample,
+    instructions:
+      'Only add subtitles and one original animated diagram that explains spaced repetition: a timeline with markers at 1 day, 3 days and 1 week. ' +
+      'Do not cut, crop, zoom, change playback speed, add music, change colors, or modify the original audio.',
+    settings: { language: 'en' },
+    fixture: subtitlesFixturePlan,
+    expect: {
+      artifacts: [...common, 'captions.srt'],
+      durationSec: probeDuration(sample),
+      graphics: true,
+      forbiddenOperations: ['cuts', 'silenceRemoval', 'zooms', 'reframe', 'color', 'music', 'speed', 'soundEffects', 'audioEnhance', 'transitions', 'layouts'],
+      provider: useCodex ? (flag('--repair') ? 'codex|repair' : 'codex') : 'import',
+    },
+  });
+  if (selected('silent, no person, title only')) await runScenario({
     name: 'silent, no person, title only',
     sample: silent,
     instructions: 'Only add an animated title card at the start. Do not cut, crop or change anything else.',

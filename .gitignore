@@ -21,6 +21,8 @@ workspace/*
 *.gguf
 *.sqlite
 *.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
 *.db
 .cache/
 .remotion/
@@ -32,3 +34,5 @@ workspace/*
 auth.json
 
 .DS_Store
+*.log
+npm-debug.log*

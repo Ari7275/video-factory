@@ -164,7 +164,11 @@ export function SettingsPage() {
                   </Field>
                 </div>
                 <SwitchRow label="Load my ~/.codex/config.toml" description="Off = reproducible runs with --ignore-user-config (auth still works)" checked={draft.codexUseUserConfig} onCheckedChange={(v) => set('codexUseUserConfig', v)} />
-                <SwitchRow label="Allow API-key authentication" description="Off = refuse Codex sessions billed to the paid OpenAI API" checked={draft.allowApiKeyAuth} onCheckedChange={(v) => set('allowApiKeyAuth', v)} />
+                <SwitchRow label="Allow API-key authentication" description="Off refuses a session signed in with an API key. It does not stop a ChatGPT subscription from using included or purchased credits under your account settings. Video Factory never buys credits." checked={draft.allowApiKeyAuth} onCheckedChange={(v) => set('allowApiKeyAuth', v)} />
+                <SwitchRow label="AI quality review" description="After the preview, ask Codex to review still frames. Off skips that call." checked={draft.qualityReview} onCheckedChange={(v) => set('qualityReview', v)} />
+                <SwitchRow label="Automatic repair" description="Apply at most one corrected plan when the review finds a concrete problem." checked={draft.autoRepair} onCheckedChange={(v) => set('autoRepair', v)} />
+                <SwitchRow label="Send source frames" description="Off: planning does not see the contact sheet, so it understands the picture less well." checked={draft.shareSourceFrames} onCheckedChange={(v) => set('shareSourceFrames', v)} />
+                <SwitchRow label="Send preview frames" description="Off: the review does not see rendered frames and is not a visual review." checked={draft.sharePreviewFrames} onCheckedChange={(v) => set('sharePreviewFrames', v)} />
               </CardContent>
             </Card>
           ) : null}
@@ -204,6 +208,24 @@ export function SettingsPage() {
                 </Field>
                 <Field label="ffprobe path" hint="Empty = auto-detect">
                   <Input value={draft.ffprobePath ?? ''} onChange={(e) => set('ffprobePath', e.target.value.trim() || null)} placeholder="auto" />
+                </Field>
+                <Field label="Max AI calls per job" hint="Planning, review, repair and retries share this">
+                  <Input type="number" min={1} max={8} value={draft.maxAiInvocationsPerJob} onChange={(e) => set('maxAiInvocationsPerJob', Number(e.target.value))} />
+                </Field>
+                <Field label="Max repair passes" hint="Default 1. Never unbounded.">
+                  <Input type="number" min={0} max={2} value={draft.maxRepairPasses} onChange={(e) => set('maxRepairPasses', Number(e.target.value))} />
+                </Field>
+                <Field label="Low-quota warning (%)" hint="Warns when remaining quota is below this">
+                  <Input type="number" min={1} max={99} value={draft.lowQuotaWarningPercent} onChange={(e) => set('lowQuotaWarningPercent', Number(e.target.value))} />
+                </Field>
+                <Field label="Pause below remaining (%)" hint="Empty = do not pause">
+                  <Input
+                    type="number"
+                    min={0}
+                    max={100}
+                    value={draft.pauseBelowPercent ?? ''}
+                    onChange={(e) => set('pauseBelowPercent', e.target.value === '' ? null : Number(e.target.value))}
+                  />
                 </Field>
                 <div className="col-span-2">
                   <SwitchRow

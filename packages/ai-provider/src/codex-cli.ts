@@ -4,9 +4,12 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { ProcessError, resolveBinary, runProcess } from '@vf/media-processing';
 import { extractJson, formatZodIssues } from './json-schema';
+import { foldCodexUsage, sessionIdFromEvent } from './usage-events';
 import {
   AiProviderError,
   type AiProvider,
+  type AttemptObservation,
+  type InvocationStatus,
   type ProviderHealth,
   type StructuredRequest,
   type StructuredResult,
@@ -95,10 +98,12 @@ export function classifyCodexFailure(text: string): { code: AiProviderError['cod
 
 interface CodexEvent {
   type?: string;
+  thread_id?: string;
+  threadId?: string;
   message?: string;
   error?: { message?: string };
   item?: { type?: string; text?: string; command?: string };
-  usage?: Record<string, number>;
+  usage?: Record<string, unknown>;
 }
 
 export class CodexCliProvider implements AiProvider {
@@ -185,6 +190,28 @@ export class CodexCliProvider implements AiProvider {
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       if (req.signal?.aborted) throw new AiProviderError('CANCELLED', 'Generation cancelled');
+      try {
+        await req.beforeAttempt?.(attempt);
+      } catch (err) {
+        if (err instanceof AiProviderError) throw err;
+        throw err;
+      }
+      const attemptStarted = new Date();
+      const events: CodexEvent[] = [];
+      let providerSessionId: string | null = null;
+      const observe = async (status: InvocationStatus, errorCategory: string | null) => {
+        const obs: AttemptObservation = {
+          attempt,
+          startedAt: attemptStarted.toISOString(),
+          completedAt: new Date().toISOString(),
+          durationMs: Date.now() - attemptStarted.getTime(),
+          status,
+          errorCategory,
+          usage: foldCodexUsage(events),
+          providerSessionId,
+        };
+        await req.onAttempt?.(obs);
+      };
       const workDir = path.join(this.options.scratchDir, `${req.schemaName}-${Date.now()}-${randomUUID().slice(0, 8)}`);
       await mkdir(workDir, { recursive: true });
       const schemaPath = path.join(workDir, 'schema.json');
@@ -210,7 +237,12 @@ export class CodexCliProvider implements AiProvider {
           stdin: prompt,
           signal: req.signal,
           timeoutMs: req.timeoutMs ?? this.options.defaultTimeoutMs ?? 420_000,
-          onStdoutLine: (line) => this.handleEvent(line, errors, req.onLog),
+          onStdoutLine: (line) => {
+            const ev = this.handleEvent(line, errors, req.onLog);
+            if (!ev) return;
+            events.push(ev);
+            providerSessionId = sessionIdFromEvent(ev) ?? providerSessionId;
+          },
           onStderrLine: (line) => {
             if (/^WARNING: proceeding, even though/.test(line)) return;
             req.onLog?.('debug', `codex: ${line.slice(0, 400)}`);
@@ -218,24 +250,31 @@ export class CodexCliProvider implements AiProvider {
         });
       } catch (err) {
         if (err instanceof ProcessError) {
-          if (err.code === 'CANCELLED') throw new AiProviderError('CANCELLED', 'Generation cancelled');
+          if (err.code === 'CANCELLED') {
+            await observe('cancelled', 'CANCELLED');
+            throw new AiProviderError('CANCELLED', 'Generation cancelled');
+          }
           if (err.code === 'TIMEOUT') {
             lastError = new AiProviderError('TIMEOUT', `Codex did not respond within ${Math.round((req.timeoutMs ?? 420_000) / 1000)}s.`, 'Increase the Codex timeout in Settings or retry.');
+            await observe('timeout', 'TIMEOUT');
             continue;
           }
           if (err.code === 'ENOENT') throw new AiProviderError('UNAVAILABLE', err.message);
           const text = `${errors.join('\n')}\n${err.stderrTail}`;
           const { code, hint } = classifyCodexFailure(text);
           lastError = new AiProviderError(code, `Codex failed: ${(errors[errors.length - 1] ?? err.message).slice(0, 400)}`, hint);
+          await observe('failure', code);
           if (!lastError.retryable) throw lastError;
           await sleep(3000 * attempt, req.signal);
           continue;
         }
+        await observe('failure', 'PROVIDER_ERROR');
         throw err;
       }
 
       if (!existsSync(outputPath)) {
         lastError = new AiProviderError('INVALID_OUTPUT', 'Codex finished without producing a final message.');
+        await observe('failure', 'INVALID_OUTPUT');
         continue;
       }
       const raw = await readFile(outputPath, 'utf8');
@@ -244,12 +283,14 @@ export class CodexCliProvider implements AiProvider {
         json = extractJson(raw);
       } catch (e) {
         lastError = new AiProviderError('INVALID_OUTPUT', `Codex returned non-JSON output: ${(e as Error).message}`);
+        await observe('failure', 'INVALID_OUTPUT');
         prompt = `${req.prompt}\n\nIMPORTANT: Your previous answer was not valid JSON. Reply with only the JSON object.`;
         continue;
       }
       const parsed = req.schema.safeParse(json);
       if (parsed.success) {
         req.onLog?.('info', `Codex produced a valid ${req.schemaName} in ${Math.round((Date.now() - started) / 1000)}s`);
+        await observe('success', null);
         return {
           data: parsed.data,
           raw,
@@ -262,18 +303,19 @@ export class CodexCliProvider implements AiProvider {
       const issues = formatZodIssues(parsed.error);
       req.onLog?.('warn', `Codex output failed validation:\n${issues}`);
       lastError = new AiProviderError('INVALID_OUTPUT', `Codex output failed schema validation:\n${issues}`);
+      await observe('failure', 'INVALID_OUTPUT');
       prompt = `${req.prompt}\n\nIMPORTANT: Your previous answer failed validation with these issues:\n${issues}\nReturn a corrected JSON object that satisfies every constraint.`;
     }
     throw lastError ?? new AiProviderError('PROVIDER_ERROR', 'Codex generation failed');
   }
 
-  private handleEvent(line: string, errors: string[], onLog: StructuredRequest<unknown>['onLog']) {
+  private handleEvent(line: string, errors: string[], onLog: StructuredRequest<unknown>['onLog']): CodexEvent | null {
     let ev: CodexEvent;
     try {
       ev = JSON.parse(line) as CodexEvent;
     } catch {
       onLog?.('debug', `codex: ${line.slice(0, 300)}`);
-      return;
+      return null;
     }
     switch (ev.type) {
       case 'error':
@@ -289,11 +331,14 @@ export class CodexCliProvider implements AiProvider {
         else if (ev.item?.type === 'command_execution') onLog?.('warn', `Codex attempted a command (sandboxed, read-only): ${ev.item.command ?? ''}`);
         break;
       case 'turn.completed':
-        if (ev.usage) onLog?.('info', `Codex usage: ${ev.usage.input_tokens ?? 0} input / ${ev.usage.output_tokens ?? 0} output tokens`);
+        if (ev.usage && typeof ev.usage.input_tokens === 'number') {
+          onLog?.('info', `Codex usage: ${ev.usage.input_tokens} input / ${typeof ev.usage.output_tokens === 'number' ? ev.usage.output_tokens : 'unknown'} output tokens`);
+        }
         break;
       default:
         break;
     }
+    return ev;
   }
 }
 

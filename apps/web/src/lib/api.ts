@@ -15,6 +15,8 @@ import type {
   Timeline,
   TranscriptDto,
   VersionDto,
+  AccountQuotaDto,
+  UsageSummaryDto,
 } from '@vf/contracts';
 
 export class ApiError extends Error {
@@ -93,6 +95,8 @@ export const api = {
   jobLogs: (id: string) => request<Extract<JobEvent, { type: 'log' }>[]>('GET', `/api/jobs/${id}/logs`),
   cancelJob: (id: string) => request<JobDto>('POST', `/api/jobs/${id}/cancel`),
   retryJob: (id: string) => request<JobDto>('POST', `/api/jobs/${id}/retry`),
+  accountUsage: () => request<AccountQuotaDto>('GET', '/api/usage/account'),
+  usage: (from?: string, to?: string) => request<UsageSummaryDto>('GET', `/api/usage${from || to ? `?${new URLSearchParams({ ...(from ? { from } : {}), ...(to ? { to } : {}) })}` : ''}`),
 };
 
 /** Uploads with progress reporting (fetch has no upload progress). */

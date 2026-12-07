@@ -8,6 +8,7 @@ import { DashboardPage } from './pages/DashboardPage';
 import { NewProjectPage } from './pages/NewProjectPage';
 import { ProjectPage } from './pages/ProjectPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { UsagePage } from './pages/UsagePage';
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { refetchOnWindowFocus: false, retry: 1 } },
@@ -22,6 +23,7 @@ const router = createBrowserRouter([
       { path: '/projects/:id', element: <ProjectPage /> },
       { path: '/projects/:id/:tab', element: <ProjectPage /> },
       { path: '/settings', element: <SettingsPage /> },
+      { path: '/usage', element: <UsagePage /> },
     ],
   },
 ]);

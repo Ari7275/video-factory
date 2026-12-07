@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { STYLE_PRESETS } from '@vf/contracts';
 import { buildCutList, mapSourceTime, overlapsCuts, totalOutputDuration } from '../src/timeline/cuts';
 import { buildCaptionPages, buildSrt, mapWordsToOutput } from '../src/timeline/captions';
-import { buildTimeline, resolveMotionSpecs } from '../src/timeline/build';
+import { buildTimeline, resolveMotionSpecs, reviewSampleFrames } from '../src/timeline/build';
 import { validateAndRepairPlan } from '../src/planning/validate';
 import { makeTranscript, media, overlay, plan, settings, words } from './fixtures';
 
@@ -160,5 +160,22 @@ describe('captions', () => {
     const heCuts = buildCutList([{ start: 0, end: he.durationSec }], he, [], opts(), he.durationSec);
     const heSrt = buildSrt(mapWordsToOutput(he, heCuts, new Set()), true);
     expect(heSrt).toContain('\u202Bשלום לכולם.\u202C');
+  });
+});
+
+describe('reviewSampleFrames', () => {
+  it('samples a graphic after its keyframes, not at the start', () => {
+    const frames = reviewSampleFrames({
+      fps: 30,
+      durationInFrames: 711,
+      overlays: [],
+      graphics: [{ fromFrame: 126, durationInFrames: 199 }],
+    });
+    expect(frames).toEqual([126 + Math.round(198 * 0.96)]);
+    expect(frames[0]).toBeGreaterThan(126 + 199 * 0.9);
+  });
+
+  it('uses the timeline midpoint when nothing is drawn', () => {
+    expect(reviewSampleFrames({ fps: 30, durationInFrames: 300, overlays: [], graphics: [] })).toEqual([150]);
   });
 });

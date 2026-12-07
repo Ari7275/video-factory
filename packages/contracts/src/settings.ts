@@ -108,6 +108,20 @@ export const AppSettingsSchema = z.object({
   maxUploadMb: z.number().int().min(10).max(10_000).default(2048),
   renderConcurrency: z.number().int().min(1).max(16).nullable().default(null),
   autoResumeInterruptedJobs: z.boolean().default(true),
+  /** Ask Codex to review preview frames. Off skips that call. */
+  qualityReview: z.boolean().default(true),
+  /** Apply at most one corrected plan when the review reports a repairable problem. */
+  autoRepair: z.boolean().default(true),
+  maxRepairPasses: z.number().int().min(0).max(2).default(1),
+  /** Shared by planning, review, repair and retries inside one job. */
+  maxAiInvocationsPerJob: z.number().int().min(1).max(8).default(4),
+  lowQuotaWarningPercent: z.number().int().min(1).max(99).default(20),
+  /** When set, refuse a new AI call if a known remaining window is below this percent. */
+  pauseBelowPercent: z.number().int().min(0).max(100).nullable().default(null),
+  /** Attach sampled source frames to the planning request. */
+  shareSourceFrames: z.boolean().default(true),
+  /** Attach rendered preview frames to the review request. */
+  sharePreviewFrames: z.boolean().default(true),
   defaults: GenerationSettingsSchema.default(DEFAULT_GENERATION_SETTINGS),
 });
 export type AppSettings = z.infer<typeof AppSettingsSchema>;

@@ -74,10 +74,11 @@ composition or audio mix.
 | 10 | timeline        | version | `timeline.json`: frames, fit/crop, cuts, overlays, zooms, transitions, sound effects, captions |
 | 11 | captions        | version | `captions.srt` whenever there is speech; burned-in pages only with the captions operation. *Skipped* without speech |
 | 12 | audio_mix       | version | `base.mp4`: cut video; audio untouched unless audio processing is applied; optional ducked music and sound effects |
-| 13 | preview         | version | `preview.mp4` (short side 720) + stills                           |
-| 14 | validate_render | version | codecs, duration, black frames compared to the source, audibility when the edit has audio |
-| 15 | final_render    | version | `final.mp4` (short side 1080), CRF 18, fast-start remux           |
-| 16 | export          | version | artifacts copied to `versions/<versionId>/`                       |
+| 13 | preview         | version | `preview.mp4` (short side 720) + stills of overlays and graphics  |
+| 14 | quality_review  | version | `review.json`. Optional Codex look at preview frames, then at most one repaired plan. Skipped when review is off, and not repeated after a repair |
+| 15 | validate_render | version | codecs, duration, black frames compared to the source, audibility when the edit has audio |
+| 16 | final_render    | version | `final.mp4` (short side 1080), CRF 18, fast-start remux           |
+| 17 | export          | version | artifacts copied to `versions/<versionId>/`. No AI call           |
 
 A stage that does not apply returns `{ skipped: reason }`, and the job marks it `skipped`.
 Downstream stages read the empty outputs and carry on, so every video goes through the same

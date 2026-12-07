@@ -1,4 +1,19 @@
 import type { z } from 'zod';
+import type { TokenUsage } from './usage-events';
+
+export type InvocationStatus = 'success' | 'failure' | 'cancelled' | 'timeout';
+
+/** One real provider attempt. Token fields are null when the provider did not report them. */
+export interface AttemptObservation {
+  attempt: number;
+  startedAt: string;
+  completedAt: string;
+  durationMs: number;
+  status: InvocationStatus;
+  errorCategory: string | null;
+  usage: TokenUsage | null;
+  providerSessionId: string | null;
+}
 
 export type AiErrorCode =
   | 'AUTH_REQUIRED'
@@ -7,6 +22,7 @@ export type AiErrorCode =
   | 'TIMEOUT'
   | 'CANCELLED'
   | 'RATE_LIMITED'
+  | 'BUDGET_EXCEEDED'
   | 'INVALID_OUTPUT'
   | 'MANUAL_INPUT_REQUIRED'
   | 'PROVIDER_ERROR';
@@ -17,7 +33,8 @@ const RETRYABLE: Record<AiErrorCode, boolean> = {
   UNAVAILABLE: false,
   TIMEOUT: true,
   CANCELLED: false,
-  RATE_LIMITED: true,
+  RATE_LIMITED: false,
+  BUDGET_EXCEEDED: false,
   INVALID_OUTPUT: true,
   MANUAL_INPUT_REQUIRED: false,
   PROVIDER_ERROR: true,
@@ -50,6 +67,10 @@ export interface StructuredRequest<T> {
   maxAttempts?: number;
   /** Optional local image files (e.g. a frame contact sheet) attached to the prompt. */
   images?: string[];
+  /** Called before the provider process starts. Throw to refuse the attempt without recording usage. */
+  beforeAttempt?: (attempt: number) => void | Promise<void>;
+  /** Called after each real attempt, including failures that already consumed quota. */
+  onAttempt?: (observation: AttemptObservation) => void | Promise<void>;
 }
 
 export interface StructuredResult<T> {

@@ -49,7 +49,8 @@ describe('pipeline stage selection', () => {
   it('runs only the analysis prefix for transcribe jobs and everything for generate jobs', () => {
     expect(stagesForKind('transcribe')).toContain('transcribe');
     expect(stagesForKind('transcribe')).not.toContain('plan');
-    expect(stagesForKind('generate')).toHaveLength(16);
+    expect(stagesForKind('generate')).toHaveLength(17);
+    expect(stagesForKind('generate')).toContain('quality_review');
     expect(stagesForKind('transcribe')).toContain('analyze_visual');
   });
 });

@@ -145,6 +145,29 @@ export class GeneratedAssetEntity {
   @CreateDateColumn() createdAt: Date;
 }
 
+@Entity('ai_invocations')
+export class AiInvocationEntity {
+  @PrimaryColumn('varchar', { length: 36 }) id: string;
+  @Index() @Column('varchar', { length: 36, nullable: true }) projectId: string | null;
+  @Index() @Column('varchar', { length: 36, nullable: true }) versionId: string | null;
+  @Index() @Column('varchar', { length: 36, nullable: true }) jobId: string | null;
+  @Column('varchar', { length: 30 }) stage: string;
+  @Column('varchar', { length: 40 }) provider: string;
+  @Column('varchar', { length: 100, nullable: true }) model: string | null;
+  @Column('varchar', { length: 20, nullable: true }) reasoningEffort: string | null;
+  @Column('integer') attempt: number;
+  @Index() @Column('datetime') startedAt: Date;
+  @Column('datetime') completedAt: Date;
+  @Column('integer') durationMs: number;
+  @Column('integer', { nullable: true }) inputTokens: number | null;
+  @Column('integer', { nullable: true }) cachedInputTokens: number | null;
+  @Column('integer', { nullable: true }) outputTokens: number | null;
+  @Column('simple-json', { nullable: true }) extra: Record<string, number | null> | null;
+  @Column('varchar', { length: 20 }) status: 'success' | 'failure' | 'cancelled' | 'timeout';
+  @Column('varchar', { length: 40, nullable: true }) errorCategory: string | null;
+  @Column('varchar', { length: 80, nullable: true }) providerSessionId: string | null;
+}
+
 @Entity('application_settings')
 export class ApplicationSettingsEntity {
   @PrimaryColumn('varchar', { length: 20 }) id: string;
@@ -161,5 +184,6 @@ export const ENTITIES = [
   RenderJobEntity,
   ProcessingStageEntity,
   GeneratedAssetEntity,
+  AiInvocationEntity,
   ApplicationSettingsEntity,
 ];

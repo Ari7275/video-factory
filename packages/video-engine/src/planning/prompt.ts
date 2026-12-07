@@ -1,5 +1,6 @@
 import {
   AiEditPlanSchema,
+  ICON_NAMES,
   OPERATION_IDS,
   OPERATION_META,
   STYLE_PRESETS,
@@ -109,7 +110,7 @@ export function buildPlanPrompt(input: PlanPromptInput): string {
     ? [
         '',
         '# REVISION REQUEST',
-        'This is a revision of an existing edit. Start from the PREVIOUS PLAN and apply the requested changes; keep everything else as stable as possible. Turn operations on or off only as the revision asks.',
+        'This is a revision of an existing edit. Start from the PREVIOUS PLAN and change only what the revision asks. Keep unrelated cuts, captions, graphics, grades and audio as they are. "Only captions" means every other operation is false and the timeline stays whole.',
         '<<<REVISION',
         sanitizeUntrusted(input.revision.instructions),
         'REVISION>>>',
@@ -156,5 +157,6 @@ export function buildPlanPrompt(input: PlanPromptInput): string {
       : 'No frame images are attached.',
     VISUALS: visualsText,
     TRANSCRIPT: formatTranscriptForPrompt(transcript, input.silences),
+    ICONS: ICON_NAMES.join(', '),
   });
 }

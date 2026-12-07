@@ -17,6 +17,18 @@ decisions come from the **Codex CLI** using your ChatGPT sign-in. No API key is 
 paid API usage is refused unless you explicitly allow it. With no AI available, you can still
 edit by importing a plan as JSON (Manual JSON provider).
 
+Codex can receive the editing instructions, the transcript, a contact sheet of source frames,
+the editing plan, and a few rendered preview frames. Source frames and preview frames can each
+be turned off in Settings; the plan is then less aware of the picture, and a review without
+frames is not a visual review. The original file is not uploaded as a whole. Authentication
+tokens are never read or stored by Video Factory.
+
+A job may make one planning request, one preview review, and one repair, and those calls share
+a limit (four attempts by default, including retries). Account usage is read from the Codex app
+server with `account/rateLimits/read` and does not start a generation. The AI Usage page shows
+that account window next to the invocations this app actually recorded. Token counts are not the
+same thing as the subscription percentage. Re-exporting an unchanged version does not call the AI.
+
 ## Requirements
 
 - macOS on Apple Silicon (tested on M5 / 24 GB, macOS 27)

@@ -28,6 +28,7 @@ import { CancelledError, StageError, toErrorInfo } from '../common/errors';
 import { hashObject } from '../common/hash';
 import { WorkspaceService } from '../common/workspace.service';
 import { SettingsService } from '../settings/settings.service';
+import { UsageService } from '../usage/usage.service';
 import { STAGE_DEFINITIONS } from './stages';
 import type { StageContext, StageResult } from './types';
 
@@ -57,6 +58,7 @@ export class JobsService implements OnApplicationBootstrap, OnApplicationShutdow
     @InjectDataSource() private readonly db: DataSource,
     private readonly ws: WorkspaceService,
     private readonly settings: SettingsService,
+    private readonly usage: UsageService,
   ) {}
 
   private get jobs() {
@@ -347,6 +349,8 @@ export class JobsService implements OnApplicationBootstrap, OnApplicationShutdow
         ws: this.ws,
         settingsService: this.settings,
         apiOrigin: this.apiOrigin,
+        aiCalls: { n: 0 },
+        usage: this.usage,
         log: (level, message) => void this.log(job, current?.name ?? null, level, message),
         progress: (f) => {
           if (!current) return;
@@ -365,7 +369,10 @@ export class JobsService implements OnApplicationBootstrap, OnApplicationShutdow
         },
       };
 
-      for (const row of rows) {
+      let index = 0;
+      let reruns = 0;
+      while (index < rows.length) {
+        const row = rows[index]!;
         const def = STAGE_DEFINITIONS.find((d) => d.name === row.name)!;
         current = row;
         if (controller.signal.aborted) throw new CancelledError();
@@ -426,6 +433,28 @@ export class JobsService implements OnApplicationBootstrap, OnApplicationShutdow
         job.progress = computeProgress();
         await this.jobs.save(job);
         await this.emitJob(jobId);
+        const jump = reruns < 1 && typeof outputs?.rerunFrom === 'string' ? outputs.rerunFrom : null;
+        if (jump) {
+          const target = rows.findIndex((r) => r.name === jump);
+          if (target >= 0 && target <= index) {
+            reruns += 1;
+            await this.log(job, def.name, 'info', `Applying one repair. Rebuilding from ${jump}.`);
+            for (let k = target; k <= index; k++) {
+              const earlier = rows[k]!;
+              earlier.status = 'pending';
+              earlier.progress = 0;
+              earlier.cached = false;
+              earlier.outputs = null;
+              earlier.summary = null;
+              earlier.finishedAt = null;
+              results.delete(earlier.name);
+            }
+            await this.stages.save(rows.slice(target, index + 1));
+            index = target;
+            continue;
+          }
+        }
+        index += 1;
       }
       job.status = 'succeeded';
       job.progress = 1;

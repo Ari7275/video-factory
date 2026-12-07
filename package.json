@@ -2,7 +2,7 @@
   "name": "video-factory",
   "private": true,
   "version": "0.1.0",
-  "description": "Local-first AI video editing for talking-head reels",
+  "description": "Local-first prompt-driven AI video editor",
   "engines": {
     "node": ">=22.12.0"
   },
