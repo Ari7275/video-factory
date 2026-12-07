@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { AnimationIntensitySchema, AspectRatioSchema, EditingStyleSchema, ResolvedLanguageSchema } from './settings';
+import { TimelineGraphicSchema } from './graphics';
 import { ColorGradeSchema, IconNameSchema, MotionSceneTypeSchema, PlacementSchema, SoundEffectKindSchema, TransitionStyleSchema } from './plan';
 
 export const CutSegmentSchema = z.object({
@@ -8,6 +9,8 @@ export const CutSegmentSchema = z.object({
   srcEnd: z.number(),
   /** Output time (seconds) where this segment begins. */
   outStart: z.number(),
+  /** Playback rate. Omitted or 1 keeps the source pace. Output length is (srcEnd-srcStart)/speed. */
+  speed: z.number().min(0.25).max(4).optional(),
 });
 export type CutSegment = z.infer<typeof CutSegmentSchema>;
 
@@ -80,6 +83,10 @@ export const TimelineSchema = z.object({
   /** Slow push-in across the whole video (cinematic style); part of zooms. */
   drift: z.boolean(),
   overlays: z.array(MotionSceneSchema),
+  /** Declarative diagrams. Missing on timelines written before the motion engine. */
+  graphics: z.array(TimelineGraphicSchema).default([]),
+  /** single, split screen, or picture-in-picture of the same footage. */
+  layout: z.enum(['single', 'split', 'pip']).default('single'),
   transition: z.object({ style: TransitionStyleSchema, fadeInOut: z.boolean() }),
   /** For timeline display only; the audio is already mixed into videoSrc. */
   soundEffects: z.array(z.object({ frame: z.number().int(), kind: SoundEffectKindSchema })),

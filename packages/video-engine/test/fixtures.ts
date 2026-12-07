@@ -54,6 +54,8 @@ export const NO_OPS: PlanOperations = {
   music: false,
   soundEffects: false,
   audioEnhance: false,
+  speed: false,
+  layouts: false,
 };
 
 export function plan(patch: Partial<Omit<AiEditPlan, 'operations'>> & { operations?: Partial<PlanOperations> } = {}): AiEditPlan {
@@ -69,6 +71,8 @@ export function plan(patch: Partial<Omit<AiEditPlan, 'operations'>> & { operatio
     soundEffects: [],
     progressBar: false,
     highlightWords: [],
+    layout: 'single',
+    graphics: [],
     musicMood: 'none',
     colorGrade: 'none',
     notes: '',

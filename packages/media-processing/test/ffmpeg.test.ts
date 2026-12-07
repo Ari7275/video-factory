@@ -90,6 +90,14 @@ describe('ffmpeg output parsers', () => {
     expect(filter).toContain('afade');
   });
 
+  it('speeds a segment up and can fade the mixed audio', () => {
+    const filter = buildAssembleFilter([{ start: 0, end: 4, speed: 2 }], { audioEnhance: false, audioFadeSec: 0.4 });
+    expect(filter).toContain('setpts=(PTS-STARTPTS)/2.0000');
+    expect(filter).toContain('atempo=2.0000');
+    expect(filter).toContain('afade=t=in:d=0.400');
+    expect(filter).toContain('afade=t=out:st=1.600');
+  });
+
   it('leaves the original audio untouched when nothing audio-related is applied', () => {
     const filter = buildAssembleFilter([{ start: 0, end: 12 }], { audioEnhance: false });
     expect(filter).not.toMatch(/loudnorm|afftdn|highpass|afade|amix|volume/);

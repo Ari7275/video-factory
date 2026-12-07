@@ -28,6 +28,8 @@ export const OPERATION_IDS = [
   'music',
   'soundEffects',
   'audioEnhance',
+  'speed',
+  'layouts',
 ] as const;
 export type OperationId = (typeof OPERATION_IDS)[number];
 
@@ -49,6 +51,8 @@ export const OPERATION_META: Record<OperationId, { label: string; description: s
   music: { label: 'Music', description: 'Background music bed' },
   soundEffects: { label: 'Sound effects', description: 'Whooshes, pops and accents' },
   audioEnhance: { label: 'Audio processing', description: 'Loudness normalization and denoise; off keeps audio untouched' },
+  speed: { label: 'Playback speed', description: 'Speed up or slow down kept segments; off keeps the original pace' },
+  layouts: { label: 'Layouts', description: 'Split screen or picture-in-picture; off keeps a single full frame' },
 };
 
 export const OperationModesSchema = z.object(

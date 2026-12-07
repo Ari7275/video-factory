@@ -11,12 +11,13 @@ export interface CutOptions {
 interface Range {
   start: number;
   end: number;
+  speed: number;
 }
 
 const snapDown = (t: number, fps: number) => Math.floor(t * fps + 1e-6) / fps;
 const snapUp = (t: number, fps: number) => Math.ceil(t * fps - 1e-6) / fps;
 
-function subtract(ranges: Range[], holes: Range[]): Range[] {
+function subtract(ranges: Range[], holes: Array<{ start: number; end: number }>): Range[] {
   const out: Range[] = [];
   for (const r of ranges) {
     let pieces: Range[] = [r];
@@ -28,8 +29,8 @@ function subtract(ranges: Range[], holes: Range[]): Range[] {
           next.push(p);
           continue;
         }
-        if (h.start > p.start) next.push({ start: p.start, end: h.start });
-        if (h.end < p.end) next.push({ start: h.end, end: p.end });
+        if (h.start > p.start) next.push({ start: p.start, end: h.start, speed: p.speed });
+        if (h.end < p.end) next.push({ start: h.end, end: p.end, speed: p.speed });
       }
       pieces = next;
     }
@@ -56,7 +57,7 @@ function snapToSpeech(r: Range, transcript: TranscriptData, pad: number): Range 
   const next = words.find((w) => w.start >= end - 1e-6);
   const lastInside = [...words].reverse().find((w) => w.end <= end + 1e-6);
   if (end < transcript.durationSec && lastInside && end - lastInside.end < pad) end = Math.min(next ? next.start - 0.02 : transcript.durationSec, lastInside.end + pad);
-  return end > start ? { start, end } : r;
+  return end > start ? { start, end, speed: r.speed } : r;
 }
 
 /**
@@ -64,7 +65,7 @@ function snapToSpeech(r: Range, transcript: TranscriptData, pad: number): Range 
  * and tightening long pauses. A single full-length range yields the original timeline.
  */
 export function buildCutList(
-  segments: Range[],
+  segments: Array<Pick<Range, 'start' | 'end'> & { speed?: number }>,
   transcript: TranscriptData,
   silences: SilenceInterval[],
   opts: CutOptions,
@@ -72,50 +73,54 @@ export function buildCutList(
 ): CutSegment[] {
   const { fps } = opts;
   const minSeg = opts.minSegmentSec ?? 0.2;
+  const speedOf = (s: number | undefined) => (s && s >= 0.25 && s <= 4 ? s : 1);
   const ranges = segments.map((s) => {
-    const clamped = { start: Math.max(0, s.start), end: Math.min(durationSec, s.end) };
+    const clamped = { start: Math.max(0, s.start), end: Math.min(durationSec, s.end), speed: speedOf(s.speed) };
     const whole = clamped.start <= 0.001 && clamped.end >= durationSec - 0.001;
     return whole ? clamped : snapToSpeech(clamped, transcript, opts.preset.wordPaddingSec);
   });
 
   const maxPause = opts.preset.maxPauseSec;
   const keepHalf = (maxPause * 0.6) / 2;
-  const holes: Range[] = opts.removeSilence
+  const holes = opts.removeSilence
     ? silences.filter((s) => s.end - s.start > maxPause).map((s) => ({ start: s.start + keepHalf, end: s.end - keepHalf }))
     : [];
 
   const pieces = subtract(ranges, holes)
-    .map((r) => ({ start: snapDown(r.start, fps), end: Math.min(snapUp(r.end, fps), snapDown(durationSec, fps) || durationSec) }))
+    .map((r) => ({ start: snapDown(r.start, fps), end: Math.min(snapUp(r.end, fps), snapDown(durationSec, fps) || durationSec), speed: r.speed }))
     .filter((r) => r.end - r.start >= minSeg)
     .sort((a, b) => a.start - b.start);
 
   const merged: Range[] = [];
   for (const p of pieces) {
     const last = merged[merged.length - 1];
-    if (last && p.start <= last.end + 1 / fps) last.end = Math.max(last.end, p.end);
+    if (last && p.start <= last.end + 1 / fps && last.speed === p.speed) last.end = Math.max(last.end, p.end);
     else merged.push({ ...p });
   }
 
   let out = 0;
   return merged.map((p) => {
     const seg: CutSegment = { srcStart: round(p.start), srcEnd: round(p.end), outStart: round(out) };
-    out += p.end - p.start;
+    if (p.speed !== 1) seg.speed = p.speed;
+    out += (p.end - p.start) / p.speed;
     return seg;
   });
 }
 
 const round = (n: number) => Math.round(n * 10000) / 10000;
 
+const pace = (c: CutSegment) => (c.speed && c.speed > 0 ? c.speed : 1);
+
 export function totalOutputDuration(cuts: CutSegment[]): number {
   const last = cuts[cuts.length - 1];
-  return last ? last.outStart + (last.srcEnd - last.srcStart) : 0;
+  return last ? last.outStart + (last.srcEnd - last.srcStart) / pace(last) : 0;
 }
 
 /** Maps a source timestamp to output time. Times inside removed gaps snap to the next kept segment. */
 export function mapSourceTime(cuts: CutSegment[], t: number): number | null {
   for (const c of cuts) {
     if (t < c.srcStart) return c.outStart;
-    if (t <= c.srcEnd) return c.outStart + (t - c.srcStart);
+    if (t <= c.srcEnd) return c.outStart + (t - c.srcStart) / pace(c);
   }
   return cuts.length ? totalOutputDuration(cuts) : null;
 }

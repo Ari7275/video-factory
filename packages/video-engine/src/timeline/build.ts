@@ -151,6 +151,14 @@ export function buildTimeline(input: BuildTimelineInput): BuiltTimeline {
     transition: plan.transition,
     soundEffects: plan.soundEffects.map((s) => ({ frame: toFrame(s.at), kind: s.kind })),
     captions: { enabled: ops.captions && pages.length > 0, pages },
+    graphics: plan.graphics.flatMap((g) => {
+      const from = g.start <= firstKept + 0.05 ? 0 : toFrame(g.start);
+      const to = Math.min(totalFrames, Math.max(from + 2, toFrame(g.end)));
+      if (to - from < 2 || from >= totalFrames) return [];
+      const { start: _start, end: _end, ...rest } = g;
+      return [{ ...rest, fromFrame: from, durationInFrames: to - from }];
+    }),
+    layout: plan.layout ?? 'single',
     showProgressBar: ops.animations && plan.progressBar,
   };
   return { timeline, words: timedWords };

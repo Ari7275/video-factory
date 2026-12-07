@@ -33,6 +33,8 @@ const EMPTY: Timeline = {
   zooms: [],
   drift: false,
   overlays: [],
+  graphics: [],
+  layout: 'single',
   transition: { style: 'none', fadeInOut: false },
   soundEffects: [],
   captions: { enabled: false, pages: [] },

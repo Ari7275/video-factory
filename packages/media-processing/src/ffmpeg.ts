@@ -226,6 +226,8 @@ export async function extractFrame(
 export interface AssembleSegment {
   start: number;
   end: number;
+  /** Playback rate. 1 leaves timing unchanged. */
+  speed?: number;
 }
 
 export interface AssembleSoundEffect {
@@ -244,6 +246,23 @@ export interface AssembleOptions extends FfmpegRunOptions {
   soundEffects?: AssembleSoundEffect[];
   /** Optional filter applied to the base video (e.g. eq=...). */
   videoFilter?: string | null;
+  /** Fade the mixed audio in and out, in seconds. 0 leaves the envelope alone. */
+  audioFadeSec?: number;
+}
+
+function atempoChain(speed: number): string {
+  const parts: string[] = [];
+  let s = speed;
+  while (s > 2.0 + 1e-4) {
+    parts.push('atempo=2');
+    s /= 2;
+  }
+  while (s < 0.5 - 1e-4) {
+    parts.push('atempo=0.5');
+    s /= 0.5;
+  }
+  parts.push(`atempo=${s.toFixed(4)}`);
+  return parts.join(',');
 }
 
 /**
@@ -254,11 +273,16 @@ export function buildAssembleFilter(segments: AssembleSegment[], opts: AssembleO
   const parts: string[] = [];
   const fade = 0.012;
   const multi = segments.length > 1;
+  const outLen = (s: AssembleSegment) => (s.end - s.start) / (s.speed && s.speed > 0 ? s.speed : 1);
   segments.forEach((s, k) => {
-    const len = s.end - s.start;
-    parts.push(`[0:v]trim=start=${s.start.toFixed(4)}:end=${s.end.toFixed(4)},setpts=PTS-STARTPTS[v${k}]`);
+    const speed = s.speed && s.speed > 0 ? s.speed : 1;
+    const changed = Math.abs(speed - 1) > 0.01;
+    const len = outLen(s);
+    const pts = changed ? `setpts=(PTS-STARTPTS)/${speed.toFixed(4)}` : 'setpts=PTS-STARTPTS';
+    parts.push(`[0:v]trim=start=${s.start.toFixed(4)}:end=${s.end.toFixed(4)},${pts}[v${k}]`);
     const joinFades = multi ? `,afade=t=in:d=${fade},afade=t=out:st=${Math.max(0, len - fade).toFixed(4)}:d=${fade}` : '';
-    parts.push(`[0:a]atrim=start=${s.start.toFixed(4)}:end=${s.end.toFixed(4)},asetpts=PTS-STARTPTS${joinFades}[a${k}]`);
+    const tempo = changed ? `,${atempoChain(speed)}` : '';
+    parts.push(`[0:a]atrim=start=${s.start.toFixed(4)}:end=${s.end.toFixed(4)},asetpts=PTS-STARTPTS${tempo}${joinFades}[a${k}]`);
   });
   const concatInputs = segments.map((_, k) => `[v${k}][a${k}]`).join('');
   parts.push(`${concatInputs}concat=n=${segments.length}:v=1:a=1[vcat][acat]`);
@@ -268,7 +292,7 @@ export function buildAssembleFilter(segments: AssembleSegment[], opts: AssembleO
 
   let current = 'main';
   let input = 1;
-  const total = segments.reduce((sum, s) => sum + (s.end - s.start), 0);
+  const total = segments.reduce((sum, s) => sum + outLen(s), 0);
   if (opts.musicPath) {
     const gain = opts.musicGain ?? 0.16;
     parts.push(
@@ -290,7 +314,12 @@ export function buildAssembleFilter(segments: AssembleSegment[], opts: AssembleO
     parts.push(`[${current}]${labels.join('')}amix=inputs=${sfx.length + 1}:duration=first:normalize=0[withfx]`);
     current = 'withfx';
   }
-  parts.push(`[${current}]anull[aout]`);
+  const fadeSec = opts.audioFadeSec ?? 0;
+  parts.push(
+    fadeSec > 0
+      ? `[${current}]afade=t=in:d=${fadeSec.toFixed(3)},afade=t=out:st=${Math.max(0, total - fadeSec).toFixed(3)}:d=${fadeSec.toFixed(3)}[aout]`
+      : `[${current}]anull[aout]`,
+  );
   return parts.join(';');
 }
 
@@ -302,7 +331,7 @@ export async function assembleCuts(
   opts: AssembleOptions,
 ) {
   if (!segments.length) throw new Error('Cannot assemble a video with no kept segments');
-  const total = segments.reduce((sum, s) => sum + (s.end - s.start), 0);
+  const total = segments.reduce((sum, s) => sum + (s.end - s.start) / (s.speed && s.speed > 0 ? s.speed : 1), 0);
   const musicInput = opts.musicPath ? ['-stream_loop', '-1', '-i', opts.musicPath] : [];
   const sfxInputs = (opts.soundEffects ?? []).flatMap((s) => ['-i', s.path]);
   await runFfmpeg(

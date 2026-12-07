@@ -11,6 +11,7 @@ import {
 import { INTENSITY_FACTORS, STYLE_PRESETS, type ColorGrade, type Timeline, type Zoom } from '@vf/contracts';
 import { Captions } from './captions';
 import { useFontsReady } from './fonts';
+import { GraphicView } from './graphics';
 import { MotionSceneView } from './scenes';
 
 export const COMPOSITION_ID = 'VideoFactory';
@@ -133,10 +134,12 @@ export function VideoFactoryComposition(props: Timeline) {
     filter,
   };
   const letterbox = styleLook && preset.letterbox && width > height ? height * 0.06 : 0;
+  const layout = props.layout ?? 'single';
+  const graphics = props.graphics ?? [];
 
   return (
     <AbsoluteFill style={{ backgroundColor: '#000' }}>
-      {fit === 'contain' && props.videoSrc ? (
+      {fit === 'contain' && props.videoSrc && layout === 'single' ? (
         <AbsoluteFill style={{ transform: 'scale(1.15)' }}>
           <OffthreadVideo src={props.videoSrc} muted style={{ width: '100%', height: '100%', objectFit: 'cover', filter: 'blur(40px) brightness(0.55)' }} />
         </AbsoluteFill>
@@ -147,7 +150,31 @@ export function VideoFactoryComposition(props: Timeline) {
           transformOrigin: `${zoom.originX * 100}% ${zoom.originY * 100}%`,
         }}
       >
-        {props.videoSrc ? <OffthreadVideo src={props.videoSrc} style={videoStyle} /> : null}
+        {props.videoSrc && layout !== 'split' ? <OffthreadVideo src={props.videoSrc} style={videoStyle} /> : null}
+        {props.videoSrc && layout === 'split' ? (
+          <>
+            <OffthreadVideo src={props.videoSrc} style={{ ...videoStyle, opacity: 0 }} />
+            <OffthreadVideo muted src={props.videoSrc} style={{ ...videoStyle, position: 'absolute', width: '50%', objectPosition: '30% 50%' }} />
+            <OffthreadVideo muted src={props.videoSrc} style={{ ...videoStyle, position: 'absolute', left: '50%', width: '50%', objectPosition: '70% 50%' }} />
+          </>
+        ) : null}
+        {props.videoSrc && layout === 'pip' ? (
+          <OffthreadVideo
+            muted
+            src={props.videoSrc}
+            style={{
+              ...videoStyle,
+              position: 'absolute',
+              left: '68%',
+              top: '62%',
+              width: '28%',
+              height: '28%',
+              borderRadius: Math.min(width, height) * 0.02,
+              boxShadow: '0 12px 40px rgba(0,0,0,0.45)',
+              border: '2px solid rgba(255,255,255,0.85)',
+            }}
+          />
+        ) : null}
       </AbsoluteFill>
       {styleLook && preset.vignette > 0 ? (
         <AbsoluteFill
@@ -166,6 +193,11 @@ export function VideoFactoryComposition(props: Timeline) {
         />
       ) : null}
       {tr.overlay ? <AbsoluteFill style={{ background: tr.overlay.color, opacity: tr.overlay.opacity, pointerEvents: 'none' }} /> : null}
+      {graphics.map((graphic) => (
+        <Sequence key={graphic.id} from={graphic.fromFrame} durationInFrames={graphic.durationInFrames} layout="none">
+          <GraphicView graphic={graphic} preset={preset} />
+        </Sequence>
+      ))}
       {props.overlays.map((scene) => (
         <Sequence key={scene.id} from={scene.fromFrame} durationInFrames={scene.durationInFrames} layout="none">
           <MotionSceneView scene={scene} preset={preset} motion={factors.motion} rtl={rtl} />

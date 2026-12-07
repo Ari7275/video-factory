@@ -101,7 +101,7 @@ function synthesizeSilentSample(dir) {
 
 const NO_OPS = {
   captions: false, silenceRemoval: false, cuts: false, reframe: false, zooms: false, animations: false,
-  illustrations: false, transitions: false, color: false, music: false, soundEffects: false, audioEnhance: false,
+  illustrations: false, transitions: false, color: false, music: false,   soundEffects: false, audioEnhance: false, speed: false, layouts: false,
 };
 
 const overlay = (o) => ({ subtext: null, items: [], value: null, icon: null, placement: 'top', ...o });

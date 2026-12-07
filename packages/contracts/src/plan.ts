@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { GraphicSchema } from './graphics';
 import { OPERATION_IDS, ResolvedLanguageSchema, type OperationId } from './settings';
 
 /**
@@ -69,8 +70,23 @@ export const AiEditPlanSchema = z.object({
   operations: PlanOperationsSchema,
   /** Source ranges to keep, chronological. Ignored (whole video kept) unless operations.cuts. */
   segments: z
-    .array(z.object({ start: z.number(), end: z.number(), purpose: SegmentPurposeSchema }))
+    .array(
+      z.object({
+        start: z.number(),
+        end: z.number(),
+        purpose: SegmentPurposeSchema,
+        /** Playback rate. 1 keeps the original pace. Ignored unless operations.speed. */
+        speed: z.number().min(0.25).max(4).optional(),
+      }),
+    )
     .max(300),
+  /** single keeps one full frame. split and pip need operations.layouts. */
+  layout: z.enum(['single', 'split', 'pip']).default('single'),
+  /**
+   * Original diagrams built from primitives. Empty unless the instructions ask for a custom
+   * illustration. Template overlays stay available for titles and cards.
+   */
+  graphics: z.array(GraphicSchema).max(8).default([]),
   /** Crop focus when reframing to a different aspect ratio. */
   reframeFocus: FocusSchema,
   overlays: z

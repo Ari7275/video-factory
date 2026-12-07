@@ -430,7 +430,7 @@ export function planPromptFor(ctx: StageContext, previous: AiEditPlan | null): s
 
 const planStage: StageDefinition<PlanOutputs> = {
   name: 'plan',
-  version: 2,
+  version: 3,
   async inputs(ctx) {
     const previous = await parentPlan(ctx);
     const override = ctx.version.planOverride;
@@ -497,7 +497,7 @@ interface ValidateOutputs {
 
 const validatePlanStage: StageDefinition<ValidateOutputs> = {
   name: 'validate_plan',
-  version: 2,
+  version: 3,
   inputs: (ctx) => ({
     plan: ctx.upstream('plan').hash,
     transcript: ctx.upstream('transcribe').hash,
@@ -636,7 +636,7 @@ interface TimelineOutputs {
 
 const timelineStage: StageDefinition<TimelineOutputs> = {
   name: 'timeline',
-  version: 2,
+  version: 3,
   inputs: (ctx) => ({
     plan: ctx.upstream('validate_plan').hash,
     motion: ctx.upstream('motion_assets').hash,
@@ -679,7 +679,7 @@ const timelineStage: StageDefinition<TimelineOutputs> = {
 // 10 ────────────────────────────────────────────────────────────────────────────
 const captionsStage: StageDefinition<{ file: string | null; pages: number } & Skippable> = {
   name: 'captions',
-  version: 2,
+  version: 3,
   inputs: (ctx) => ({ timeline: ctx.upstream('timeline').hash }),
   async run(ctx, dir) {
     const t = ctx.upstream('timeline');
@@ -710,7 +710,7 @@ interface AudioMixOutputs {
 
 const audioMixStage: StageDefinition<AudioMixOutputs> = {
   name: 'audio_mix',
-  version: 2,
+  version: 3,
   inputs: (ctx) => ({
     timeline: ctx.upstream('timeline').hash,
     normalized: ctx.upstream('normalize').hash,
@@ -732,10 +732,11 @@ const audioMixStage: StageDefinition<AudioMixOutputs> = {
       ctx.tools,
       path.join(n.dir, n.outputs.file),
       out,
-      timeline.cuts.map((c) => ({ start: c.srcStart, end: c.srcEnd })),
+      timeline.cuts.map((c) => ({ start: c.srcStart, end: c.srcEnd, speed: c.speed })),
       {
         musicPath: motion.outputs.music ? path.join(motion.dir, motion.outputs.music.file) : null,
         audioEnhance: enhanced,
+        audioFadeSec: timeline.transition?.fadeInOut ? 0.4 : 0,
         soundEffects,
         signal: ctx.signal,
         onProgress: ctx.progress,

@@ -47,10 +47,13 @@ export function Captions({ pages, preset, rtl, motion, overlays }: CaptionsProps
   return (
     <AbsoluteFill style={{ justifyContent: 'flex-end', alignItems: 'center', paddingBottom: bottom, pointerEvents: 'none' }}>
       <div
-        dir={rtl ? 'rtl' : 'ltr'}
+        dir={rtl ? 'rtl' : 'auto'}
         style={{
-          maxWidth: '86%',
+          maxWidth: '88%',
+          paddingInline: width * 0.06,
           textAlign: 'center',
+          maxHeight: fontSize * 1.18 * 2.3,
+          overflow: 'hidden',
           lineHeight: 1.18,
           transform: `scale(${0.82 + 0.18 * enterP})`,
           opacity: Math.min(1, enterP * 1.4),
@@ -60,13 +63,16 @@ export function Captions({ pages, preset, rtl, motion, overlays }: CaptionsProps
           const active = frame >= t.fromFrame && frame < t.toFrame;
           const spoken = frame >= t.fromFrame;
           const highlightColor = preset.palette.accent;
-          const color = t.highlight ? highlightColor : active ? preset.palette.text : spoken ? preset.palette.text : preset.palette.muted;
+          const color = active || t.highlight ? highlightColor : spoken ? preset.palette.text : preset.palette.muted;
           const boxed = preset.caption.box && active;
+          const tokenRtl = /[\u0590-\u05FF]/.test(t.text);
           return (
             <span
               key={k}
+              dir={tokenRtl ? 'rtl' : 'ltr'}
               style={{
                 display: 'inline-block',
+                unicodeBidi: 'isolate',
                 margin: `0 ${fontSize * 0.13}px`,
                 fontFamily: fontStack(preset.bodyFont),
                 fontWeight: 800,

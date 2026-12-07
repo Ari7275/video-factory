@@ -7,6 +7,7 @@ export interface TimedWord {
   start: number;
   end: number;
   highlight: boolean;
+  confidence: number | null;
 }
 
 /** Kept words with their output-time positions. */
@@ -20,7 +21,7 @@ export function mapWordsToOutput(transcript: TranscriptData, cuts: CutSegment[],
     if (s === null || e === null) continue;
     const prev = out[out.length - 1];
     const start = prev ? Math.max(s, prev.start) : s;
-    out.push({ i: w.i, text: w.text, start, end: Math.max(e, start + 0.08), highlight: highlight.has(w.i) });
+    out.push({ i: w.i, text: w.text, start, end: Math.max(e, start + 0.08), highlight: highlight.has(w.i), confidence: w.confidence });
   }
   return out;
 }
@@ -64,16 +65,22 @@ export function buildCaptionPages(
   }
   if (cur.length) groups.push(cur);
 
-  const pages: CaptionPage[] = groups.map((g) => ({
-    fromFrame: Math.round(g[0].start * fps),
-    toFrame: Math.round(g[g.length - 1].end * fps),
-    tokens: g.map((w) => ({
-      text: captionText(w.text, false),
-      fromFrame: Math.round(w.start * fps),
-      toFrame: Math.max(Math.round(w.end * fps), Math.round(w.start * fps) + 1),
-      highlight: w.highlight,
-    })),
-  }));
+  const pages: CaptionPage[] = groups.map((g) => {
+    const known = g.map((w) => w.confidence).filter((c): c is number => c !== null);
+    const phrase = !known.length || known.reduce((a, b) => a + b, 0) / known.length < 0.55;
+    const fromFrame = Math.round(g[0].start * fps);
+    const toFrame = Math.round(g[g.length - 1].end * fps);
+    return {
+      fromFrame,
+      toFrame,
+      tokens: g.map((w) => ({
+        text: captionText(w.text, false),
+        fromFrame: phrase ? fromFrame : Math.round(w.start * fps),
+        toFrame: phrase ? Math.max(toFrame, fromFrame + 1) : Math.max(Math.round(w.end * fps), Math.round(w.start * fps) + 1),
+        highlight: phrase ? false : w.highlight,
+      })),
+    };
+  });
   // Close small gaps between pages to avoid flicker, and keep pages strictly ordered.
   for (let k = 0; k < pages.length; k++) {
     const p = pages[k];

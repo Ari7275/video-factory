@@ -1,6 +1,11 @@
 import {
+  ICON_NAMES,
   OPERATION_IDS,
+  sanitizeColor,
+  sanitizePath,
   type AiEditPlan,
+  type Graphic,
+  type GraphicElement,
   type AiOverlay,
   type AiSegment,
   type ColorGrade,
@@ -23,6 +28,67 @@ export interface MediaFacts {
   hasAudio: boolean;
   /** Transcript, possibly empty when transcription was skipped or no speech exists. */
   transcript: TranscriptData;
+}
+
+const ICONS = new Set<string>(ICON_NAMES);
+
+function repairGraphics(
+  input: Graphic[],
+  enabled: boolean,
+  segments: { start: number; end: number }[],
+  dur: number,
+  add: (level: ValidationIssue['level'], code: string, message: string) => void,
+): Graphic[] {
+  if (!enabled) {
+    if (input.length) add('info', 'GRAPHICS_DISABLED', 'Custom graphics were removed because animations and illustrations are off.');
+    return [];
+  }
+  const keptOverlap = (a: number, b: number) => segments.reduce((sum, s) => sum + Math.max(0, Math.min(b, s.end) - Math.max(a, s.start)), 0);
+  const out: Graphic[] = [];
+  for (const g of input.slice(0, 8)) {
+    let a = clamp(g.start, 0, dur);
+    let b = clamp(g.end, 0, dur);
+    if (a > b) [a, b] = [b, a];
+    if (b - a < 0.4 || keptOverlap(a, b) < 0.3) {
+      add('warning', 'GRAPHIC_DROPPED', `Graphic "${g.id}" was outside the kept video and was dropped.`);
+      continue;
+    }
+    const elements: GraphicElement[] = [];
+    const ids = new Set(g.elements.map((e) => e.id));
+    for (const raw of g.elements.slice(0, 48)) {
+      if (raw.parent && !ids.has(raw.parent)) {
+        add('warning', 'GRAPHIC_ELEMENT_DROPPED', `Element "${raw.id}" referenced a missing parent and was dropped.`);
+        continue;
+      }
+      const path = sanitizePath(raw.path);
+      if (raw.path && !path) add('warning', 'GRAPHIC_PATH_REJECTED', `Element "${raw.id}" had an unsafe path and it was removed.`);
+      if (raw.type === 'path' && !path) continue;
+      const icon = raw.icon && ICONS.has(raw.icon) ? raw.icon : null;
+      elements.push({
+        ...raw,
+        x: clamp(raw.x, -0.5, 1.5),
+        y: clamp(raw.y, -0.5, 1.5),
+        w: clamp(raw.w, 0, 2),
+        h: clamp(raw.h, 0, 2),
+        opacity: clamp(raw.opacity, 0, 1),
+        fill: sanitizeColor(raw.fill),
+        stroke: sanitizeColor(raw.stroke),
+        path,
+        icon,
+        text: raw.text?.slice(0, 240) ?? null,
+        tracks: raw.tracks.slice(0, 6).map((tr) => ({
+          prop: tr.prop,
+          keys: tr.keys
+            .slice(0, 8)
+            .map((k) => ({ t: clamp(k.t, 0, 1), v: k.v, ease: k.ease }))
+            .sort((p, q) => p.t - q.t),
+        })).filter((tr) => tr.keys.length > 0),
+      });
+    }
+    if (!elements.length) continue;
+    out.push({ ...g, start: round(a), end: round(b), color: sanitizeColor(g.color), elements });
+  }
+  return out;
 }
 
 const MIN_SEGMENT_SEC = 0.25;
@@ -254,6 +320,25 @@ export function validateAndRepairPlan(input: AiEditPlan, media: MediaFacts, sett
   }
   if (total < 1) add('error', 'TOO_SHORT', `The edit is only ${total.toFixed(1)}s long.`);
 
+  if (!ops.speed && segments.some((s) => s.speed && Math.abs(s.speed - 1) > 0.01)) {
+    add('info', 'SPEED_DISABLED', 'Playback speed is not part of this edit; the original pace is kept.');
+  }
+  segments = segments.map((s) => {
+    if (!ops.speed || !s.speed || Math.abs(s.speed - 1) < 0.01) {
+      const { speed: _speed, ...rest } = s;
+      return rest;
+    }
+    return { ...s, speed: round(clamp(s.speed, 0.25, 4)) };
+  });
+
+  let layout = ops.layouts ? input.layout ?? 'single' : 'single';
+  if (!ops.layouts && input.layout && input.layout !== 'single') {
+    layout = 'single';
+    add('info', 'LAYOUT_DISABLED', 'Split screen and picture-in-picture are not part of this edit.');
+  }
+
+  const graphics = repairGraphics(input.graphics ?? [], ops.animations || ops.illustrations, segments, dur, add);
+
   const plan: AiEditPlan = {
     ...input,
     title: input.title.trim() || 'Untitled video',
@@ -262,6 +347,8 @@ export function validateAndRepairPlan(input: AiEditPlan, media: MediaFacts, sett
     segments,
     reframeFocus,
     overlays,
+    layout,
+    graphics,
     zooms,
     transition,
     soundEffects,
