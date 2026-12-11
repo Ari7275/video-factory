@@ -55,7 +55,7 @@ describe('pipeline stage selection', () => {
     expect(stagesForKind('generate')).toHaveLength(17);
     expect(stagesForKind('generate')).toContain('quality_review');
     expect(stagesForKind('generate')).not.toContain('studio_plan');
-    expect(stagesForKind('studio')).toEqual(['studio_ingest', 'studio_plan', 'studio_narrate', 'studio_compose', 'studio_render']);
+    expect(stagesForKind('studio')).toEqual(['studio_ingest', 'studio_plan', 'studio_narrate', 'studio_compose', 'studio_review', 'studio_render']);
     expect(stagesForKind('transcribe')).toContain('analyze_visual');
   });
 

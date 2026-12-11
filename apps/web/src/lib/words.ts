@@ -23,6 +23,7 @@ const STAGE_WORDS: Partial<Record<StageName, string>> = {
   studio_plan: 'Shaping the scenes',
   studio_narrate: 'Preparing the voice',
   studio_compose: 'Laying out the picture',
+  studio_review: 'Reviewing the picture',
   studio_render: 'Rendering the video',
 };
 

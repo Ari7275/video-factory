@@ -145,7 +145,7 @@ export function ProcessingView({ projectId, initialJob }: { projectId: string; i
 
       <p className="text-sm text-muted-foreground">
         {job.kind === 'studio'
-          ? 'This video is being made on this computer from your material. No AI model is called.'
+          ? 'Offline planning stays on this computer and does not rewrite your source. AI planning, review, and repair use your signed-in account, and they stop at the budget for the profile you chose. A step that says it used your account did.'
           : 'Deciding the edit, and reviewing it, can use your signed-in AI account. A step marked Reused was not called again.'}
       </p>
 
@@ -202,7 +202,7 @@ export function ProcessingView({ projectId, initialJob }: { projectId: string; i
                   <span className="w-5 text-right font-mono text-[10px] text-muted-foreground">{i + 1}</span>
                   <span className={cn('flex-1 text-sm', s.status === 'pending' && 'text-muted-foreground')}>
                     {stageWords(s.name, s.label)}
-                    {job.kind !== 'studio' && AI_STAGES.has(s.name) && !['pending', 'skipped'].includes(s.status) ? (
+                    {(job.kind !== 'studio' ? AI_STAGES.has(s.name) : /AI account|Uses your/.test(s.summary ?? '')) && !['pending', 'skipped'].includes(s.status) ? (
                       <span className="ml-2 text-[11px] text-muted-foreground">Uses your AI account</span>
                     ) : null}
                   </span>

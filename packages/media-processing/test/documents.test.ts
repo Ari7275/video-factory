@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { crc32 } from 'node:zlib';
 import { afterAll, describe, expect, it } from 'vitest';
-import { extractDocument } from '../src/documents';
+import { extractDocument, joinPdfTextItems } from '../src/documents';
 
 const root = await mkdtemp(path.join(tmpdir(), 'vf-docs-'));
 afterAll(() => rm(root, { recursive: true, force: true }));
@@ -41,6 +41,17 @@ describe('extractDocument', () => {
     const doc = await extractDocument(file);
     expect(doc.textExtractable).toBe(false);
     expect(doc.warnings.some((warning) => /OCR was not run/i.test(warning))).toBe(true);
+  });
+
+  it('restores spaces between separated PDF text runs', () => {
+    const text = joinPdfTextItems([
+      { str: 'הלב', x: 220, y: 400, width: 28, fontSize: 14, dir: 'rtl', hasEOL: false },
+      { str: 'מזרים', x: 150, y: 402, width: 48, fontSize: 14, dir: 'rtl', hasEOL: true },
+      { str: 'Blood', x: 72, y: 300, width: 40, fontSize: 14, dir: 'ltr', hasEOL: false },
+      { str: 'flow', x: 118, y: 300, width: 28, fontSize: 14, dir: 'ltr', hasEOL: false },
+    ]);
+    expect(text).toContain('הלב מזרים');
+    expect(text).toContain('Blood flow');
   });
 
   it('reads a docx paragraph', async () => {

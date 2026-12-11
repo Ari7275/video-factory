@@ -21,7 +21,7 @@ const VIDEO_STAGE_NAMES = [
 ] as const;
 
 /** Studio jobs only. Footage jobs never run these. */
-const STUDIO_STAGE_NAMES = ['studio_ingest', 'studio_plan', 'studio_narrate', 'studio_compose', 'studio_render'] as const;
+const STUDIO_STAGE_NAMES = ['studio_ingest', 'studio_plan', 'studio_narrate', 'studio_compose', 'studio_review', 'studio_render'] as const;
 
 export const STAGE_NAMES = [...VIDEO_STAGE_NAMES, ...STUDIO_STAGE_NAMES] as const;
 
@@ -59,6 +59,7 @@ export const STAGES: readonly StageDescriptor[] = [
   { name: 'studio_plan', label: 'Shape the video', weight: 2, scope: 'version' },
   { name: 'studio_narrate', label: 'Prepare the voice', weight: 8, scope: 'version' },
   { name: 'studio_compose', label: 'Lay out the scenes', weight: 2, scope: 'version' },
+  { name: 'studio_review', label: 'Review the picture', weight: 6, scope: 'version' },
   { name: 'studio_render', label: 'Render the video', weight: 24, scope: 'version' },
 ];
 

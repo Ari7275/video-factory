@@ -62,17 +62,60 @@ async function extractPlain(file: string, kind: 'text' | 'markdown'): Promise<Do
   return finish(kind, sections, []);
 }
 
+interface PdfTextItem {
+  str: string;
+  x: number;
+  y: number;
+  width: number;
+  fontSize: number;
+  dir: string;
+  hasEOL: boolean;
+}
+
+/** Joins positioned PDF runs, putting a space back where the glyphs were not touching. */
+export function joinPdfTextItems(items: PdfTextItem[]): string {
+  const lines: string[] = [];
+  let line = '';
+  let prev: PdfTextItem | null = null;
+  const push = () => {
+    const trimmed = line.replace(/[ \t]+/g, ' ').trim();
+    if (trimmed) lines.push(trimmed);
+    line = '';
+    prev = null;
+  };
+  for (const item of items) {
+    if (!item.str) continue;
+    if (prev) {
+      const size = Math.max(prev.fontSize, item.fontSize, 1);
+      if (prev.hasEOL || Math.abs(item.y - prev.y) > size * 0.6) push();
+      else if (pdfGapNeedsSpace(prev, item, size)) line += ' ';
+    }
+    line += item.str;
+    prev = item;
+  }
+  push();
+  return lines.join('\n');
+}
+
+function pdfGapNeedsSpace(prev: PdfTextItem, item: PdfTextItem, size: number): boolean {
+  if (/\s$/.test(prev.str) || /^\s/.test(item.str)) return false;
+  const rtl = item.dir === 'rtl' || prev.dir === 'rtl';
+  const gap = rtl ? prev.x - (item.x + item.width) : item.x - (prev.x + prev.width);
+  return gap > size * 0.12;
+}
+
 async function extractPdf(file: string): Promise<DocumentExtract> {
   const raw = await readFile(file);
   if (raw.byteLength > MAX_PDF_BYTES) throw new Error('The PDF is too large to read.');
-  const { extractText } = await import('unpdf');
-  const result = await extractText(new Uint8Array(raw), { mergePages: false });
+  const { extractTextItems } = await import('unpdf');
+  const result = await extractTextItems(new Uint8Array(raw));
   const warnings: string[] = [];
-  const pages = result.text.slice(0, MAX_PAGES);
+  const pages = result.items.slice(0, MAX_PAGES);
   if (result.totalPages > MAX_PAGES) warnings.push(`Only the first ${MAX_PAGES} of ${result.totalPages} pages were read.`);
   const sections: ExtractedSection[] = [];
   let empty = 0;
-  pages.forEach((page, index) => {
+  pages.forEach((items, index) => {
+    const page = joinPdfTextItems(items);
     const cleaned = page.replace(/\s+/g, ' ').trim();
     if (!cleaned) {
       empty += 1;

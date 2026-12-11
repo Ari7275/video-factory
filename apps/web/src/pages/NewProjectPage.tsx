@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import { FileAudio, FileText, Lightbulb, Sparkles, UploadCloud, Video, X } from 'lucide-react';
-import { DEFAULT_GENERATION_SETTINGS, STUDIO_UPLOAD_EXTENSIONS, SUPPORTED_UPLOAD_EXTENSIONS, type GenerationSettings, type StudioBrief } from '@vf/contracts';
+import { DEFAULT_GENERATION_SETTINGS, STUDIO_UPLOAD_EXTENSIONS, SUPPORTED_UPLOAD_EXTENSIONS, type GenerationSettings, type IntelligenceProfile, type StudioBrief } from '@vf/contracts';
 import { api, uploadSource, uploadStudioAsset } from '@/lib/api';
 import { cn, formatBytes } from '@/lib/utils';
 import { PageHeader } from '@/components/AppLayout';
@@ -15,7 +15,7 @@ const STARTS: { id: Start; title: string; detail: string; icon: typeof Video }[]
   { id: 'video', title: 'Footage', detail: 'Edit a video you already filmed.', icon: Video },
   { id: 'audio', title: 'Recording', detail: 'Turn a voice recording into a picture.', icon: FileAudio },
   { id: 'document', title: 'Document', detail: 'Explain a PDF, notes, or slides.', icon: FileText },
-  { id: 'prompt', title: 'Words', detail: 'Read a script you paste. Nothing is invented.', icon: Lightbulb },
+  { id: 'prompt', title: 'Words', detail: 'Start from a script or a short idea.', icon: Lightbulb },
 ];
 
 const LENGTHS = [
@@ -48,7 +48,11 @@ export function NewProjectPage() {
   const [words, setWords] = useState('');
   const [audience, setAudience] = useState('');
   const [length, setLength] = useState(60);
-  const [speak, setSpeak] = useState(true);
+  const [voiceMode, setVoiceMode] = useState<'system' | 'none' | 'recording'>('system');
+  const [voiceFile, setVoiceFile] = useState<File | null>(null);
+  const [creative, setCreative] = useState('');
+  const [planning, setPlanning] = useState<'local' | 'provider'>('local');
+  const [intelligence, setIntelligence] = useState<IntelligenceProfile>('balanced');
   const [music, setMusic] = useState(true);
   const [settings, setSettings] = useState<GenerationSettings>(DEFAULT_GENERATION_SETTINGS);
   const [attach, setAttach] = useState(false);
@@ -57,6 +61,7 @@ export function NewProjectPage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const voiceRef = useRef<HTMLInputElement>(null);
   const initialized = useRef(false);
 
   useEffect(() => {
@@ -69,6 +74,7 @@ export function NewProjectPage() {
   const choose = (next: Start) => {
     setStart(next);
     setFile(null);
+    setVoiceFile(null);
     setAttach(false);
     setError(null);
     if (next !== 'video' && settings.aspectRatio === 'source') setSettings({ ...settings, aspectRatio: '16:9' });
@@ -93,7 +99,8 @@ export function NewProjectPage() {
     if (!name) setName(f.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').slice(0, 120));
   };
 
-  const ready = start === 'video' ? !!file : start === 'prompt' ? words.trim().length >= 12 || !!file : !!file;
+  const needsRecording = start !== 'video' && start !== 'audio' && voiceMode === 'recording';
+  const ready = start === 'video' ? !!file : start === 'prompt' ? (words.trim().length >= 12 || !!file) && (!needsRecording || !!voiceFile) : !!file && (!needsRecording || !!voiceFile);
 
   const submit = async (andMake: boolean) => {
     if (!ready) return;
@@ -103,7 +110,7 @@ export function NewProjectPage() {
     try {
       const project = await api.createProject({
         name: name.trim() || 'Untitled',
-        instructions: start === 'video' ? words : '',
+        instructions: start === 'video' ? words : creative,
         settings,
       });
       projectId = project.id;
@@ -115,20 +122,23 @@ export function NewProjectPage() {
       } else {
         const brief: StudioBrief = {
           mode: start,
-          sourceText: words,
-          inputKind: 'script',
+          sourceText: start === 'prompt' ? words : '',
+          inputKind: start === 'prompt' && planning === 'local' ? 'script' : 'idea',
           audience,
           tone: '',
           targetDurationSec: length,
-          narration: start === 'audio' ? 'recording' : speak ? 'system' : 'none',
+          narration: start === 'audio' ? 'recording' : voiceMode,
           voice: null,
           rate: 165,
-          planning: 'local',
+          planning,
+          intelligence,
+          instructions: creative,
           music,
           brand: null,
         };
         await api.saveStudio(project.id, brief);
         if (file) await uploadStudioAsset(project.id, file, start === 'audio' ? 'narration' : 'source', setProgress);
+        if (voiceFile && needsRecording) await uploadStudioAsset(project.id, voiceFile, 'narration', setProgress);
         if (andMake) await api.generateStudio(project.id);
       }
       navigate(`/projects/${project.id}`);
@@ -174,10 +184,12 @@ export function NewProjectPage() {
               {start === 'video'
                 ? 'The original stays untouched. Every edit is a new version.'
                 : start === 'prompt'
-                  ? 'These words are read as you wrote them. The app does not write a new script.'
+                  ? planning === 'local'
+                    ? 'Offline planning reads these words as you wrote them. It does not write a new script.'
+                    : 'This is the source. Creative instructions below are separate, and the AI planner uses both.'
                   : start === 'audio'
-                    ? 'Speech is transcribed on this computer, then placed on screen.'
-                    : 'Text is taken from the file. Scanned pages with no text are reported, not guessed.'}
+                    ? 'Speech is transcribed on this computer. The picture depends on the planning choice below.'
+                    : 'Text is taken from the file. Scanned pages with no text are reported, not guessed. Creative instructions stay separate.'}
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-4">
@@ -245,19 +257,59 @@ export function NewProjectPage() {
                   <Segmented value={String(length)} onChange={(value) => setLength(Number(value))} options={LENGTHS.map((item) => ({ value: String(item.sec), label: item.label }))} />
                 </Field>
                 {start !== 'audio' ? (
-                  <Field label="Voice" hint="Speech uses the Mac’s own voice. Hebrew needs a Hebrew voice installed.">
+                  <Field label="Voice" hint="Speech uses the Mac’s own voice. Hebrew currently uses Carmit, the installed Hebrew voice. A recording replaces that voice.">
                     <Segmented
-                      value={speak ? 'system' : 'none'}
-                      onChange={(value) => setSpeak(value === 'system')}
+                      value={voiceMode}
+                      onChange={(value) => setVoiceMode(value as 'system' | 'none' | 'recording')}
                       options={[
                         { value: 'system', label: 'Speak it' },
+                        { value: 'recording', label: 'My recording' },
                         { value: 'none', label: 'Text on screen' },
                       ]}
                     />
                   </Field>
                 ) : null}
+                {needsRecording ? (
+                  <Field label="Narration recording" hint="WAV, MP3, M4A, or AAC. This is the voice, not the document.">
+                    {voiceFile ? (
+                      <div className="flex items-center gap-3 rounded-lg border border-border px-3 py-2">
+                        <p className="min-w-0 flex-1 truncate text-sm" dir="auto">{voiceFile.name}</p>
+                        <Button variant="ghost" size="icon-sm" onClick={() => setVoiceFile(null)} aria-label="Remove recording"><X /></Button>
+                      </div>
+                    ) : (
+                      <Button variant="secondary" onClick={() => voiceRef.current?.click()}>Choose a recording</Button>
+                    )}
+                    <input ref={voiceRef} type="file" accept=".wav,.mp3,.m4a,.aac,.flac,audio/*" className="hidden" onChange={(e) => setVoiceFile(e.target.files?.[0] ?? null)} />
+                  </Field>
+                ) : null}
+                <Field label="Creative instructions" hint="Optional. This is direction, not source material. Audience, length, style, and what to emphasize belong here.">
+                  <Textarea rows={4} dir="auto" value={creative} onChange={(e) => setCreative(e.target.value)} placeholder="Explain it calmly for a first-year student. About one minute. Diagrams, not title cards. Do not add claims the source does not make." />
+                </Field>
+                <Field label="Planning" hint={planning === 'local' ? 'Offline planning keeps your words and uses text cards. It does not draw original illustrations.' : 'AI planning uses your signed-in account. Balanced allows four calls: plan, review, one repair if needed, and one check.'}>
+                  <Segmented
+                    value={planning}
+                    onChange={(value) => setPlanning(value as 'local' | 'provider')}
+                    options={[
+                      { value: 'local', label: 'On this computer' },
+                      { value: 'provider', label: 'AI planner' },
+                    ]}
+                  />
+                </Field>
+                {planning === 'provider' ? (
+                  <Field label="Intelligence" hint="Economy is one planning call and no review. Balanced and Studio Quality share a four-call ceiling. Studio Quality asks for a denser picture, not more calls.">
+                    <Segmented
+                      value={intelligence}
+                      onChange={(value) => setIntelligence(value as IntelligenceProfile)}
+                      options={[
+                        { value: 'economy', label: 'Economy' },
+                        { value: 'balanced', label: 'Balanced' },
+                        { value: 'quality', label: 'Studio Quality' },
+                      ]}
+                    />
+                  </Field>
+                ) : null}
                 <SwitchRow label="Quiet background music" description="Made on this computer. Nothing is downloaded." checked={music} onCheckedChange={setMusic} />
-                <Field label="Who is it for?" hint="Shown under the title. Leave it blank to skip.">
+                <Field label="Who is it for?" hint="Sent to the planner with the creative instructions. Leave it blank to skip.">
                   <Input dir="auto" value={audience} onChange={(e) => setAudience(e.target.value)} placeholder="Optional" />
                 </Field>
               </>
@@ -287,7 +339,9 @@ export function NewProjectPage() {
           <p className="max-w-md text-right text-xs text-muted-foreground">
             {start === 'video'
               ? 'Editing footage can use your signed-in AI account to plan the cut. The same plan is reused when nothing changed.'
-              : 'This is made on this computer from your material. Your AI account is not used, and missing facts are not filled in.'}
+              : planning === 'provider'
+                ? 'AI planning uses your signed-in account and stops at the profile budget. Failed attempts count. Offline planning does not.'
+                : 'Offline planning stays on this computer. It does not use your AI account, and it does not invent a script or an illustration.'}
           </p>
         </div>
       </div>

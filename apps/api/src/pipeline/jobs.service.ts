@@ -57,7 +57,7 @@ function qualityForJob(
 ): JobQualityDto | null {
   if (status === 'queued' || status === 'running') return { state: 'processing', label: qualityLabel('processing'), summary: null, findings: [], coverage: null, repair: null };
   if (status === 'failed') return { state: 'failed', label: qualityLabel('failed'), summary: null, findings: [], coverage: null, repair: null };
-  const review = rows.find((r) => r.name === 'quality_review');
+  const review = rows.find((r) => r.name === 'quality_review') ?? rows.find((r) => r.name === 'studio_review');
   const stored = review?.outputs?.quality as JobQualityDto | undefined;
   if (stored?.state && stored.label) return stored;
   if (status !== 'succeeded' || !review?.outputs) return null;
@@ -380,6 +380,14 @@ export class JobsService implements OnApplicationBootstrap, OnApplicationShutdow
           await this.execute(jobId);
         } catch (err) {
           this.logger.error(`Job ${jobId} crashed: ${(err as Error).stack}`);
+          const job = await this.jobs.findOneBy({ id: jobId });
+          if (job && (job.status === 'running' || job.status === 'queued')) {
+            job.status = 'failed';
+            job.error = toErrorInfo(err);
+            job.finishedAt = new Date();
+            await this.jobs.save(job);
+            await this.syncStatuses(job);
+          }
         }
       }
     } finally {
@@ -423,6 +431,8 @@ export class JobsService implements OnApplicationBootstrap, OnApplicationShutdow
           ws: this.ws,
           settings: this.settings,
           apiOrigin: this.apiOrigin,
+          usage: this.usage,
+          aiCalls: { n: 0 },
           log: (stage, level, message) => this.log(job, stage, level, message),
           saveStage: async (row) => {
             await this.stages.save(row);

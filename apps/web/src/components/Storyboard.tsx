@@ -38,7 +38,11 @@ export function Storyboard({
       <CardHeader className="flex-row items-start justify-between gap-3">
         <div>
           <CardTitle>Scenes</CardTitle>
-          <CardDescription>These are the words on screen. Change them and the next version is rendered here, without an AI account. The version you have now stays in the list.</CardDescription>
+          <CardDescription>
+            {plan.graphics.length
+              ? 'These scenes are illustrated. Changing the words renders a new version on this computer and does not call a model. The pictures stay with the scenes.'
+              : 'These are your words, shown as text cards. Offline planning does not draw original illustrations. Changing the words renders a new version here, without an AI account.'}
+          </CardDescription>
         </div>
         {dirty ? (
           <Button size="sm" loading={busy} onClick={save}>
@@ -47,6 +51,7 @@ export function Storyboard({
         ) : null}
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
+        {plan.interpretation ? <p dir="auto" className="text-sm text-muted-foreground">{plan.interpretation}</p> : null}
         {error ? <ErrorBanner title="Could not update" message={error} /> : null}
         {draft.scenes.map((scene, index) => (
           <div key={scene.id} className="rounded-md border border-border px-3 py-3">

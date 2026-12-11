@@ -45,9 +45,6 @@ export class StudioService {
   async saveBrief(projectId: string, input: StudioBrief): Promise<StudioStateDto> {
     const project = await this.project(projectId);
     const brief = StudioBriefSchema.parse(input);
-    if (brief.planning === 'provider') {
-      throw new BadRequestException('Provider planning is not started automatically. Leave planning on this computer.');
-    }
     await mkdir(this.dir(projectId), { recursive: true });
     await writeFile(path.join(this.dir(projectId), 'brief.json'), JSON.stringify(brief, null, 2));
     if (project.status === 'draft') {

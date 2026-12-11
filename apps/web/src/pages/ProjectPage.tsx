@@ -149,7 +149,11 @@ export function ProjectPage() {
               {p.source.originalFilename} · {formatDuration(p.source.probe?.durationSec)} · {p.source.probe?.video?.displayWidth}×{p.source.probe?.video?.displayHeight} · {formatBytes(p.source.sizeBytes)}
             </span>
           ) : studioQ.data?.brief ? (
-            <span>{studioQ.data.brief.mode === 'audio' ? 'From a recording' : studioQ.data.brief.mode === 'document' ? 'From a document' : 'From your words'} · made on this computer</span>
+            <span>
+              {studioQ.data.brief.mode === 'audio' ? 'From a recording' : studioQ.data.brief.mode === 'document' ? 'From a document' : 'From your words'}
+              {' · '}
+              {studioQ.data.brief.planning === 'provider' ? 'planned with your AI account' : 'made on this computer'}
+            </span>
           ) : (
             'Nothing added yet'
           )

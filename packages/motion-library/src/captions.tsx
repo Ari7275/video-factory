@@ -8,6 +8,8 @@ export interface CaptionsProps {
   rtl: boolean;
   motion: number;
   overlays: MotionScene[];
+  /** No camera picture underneath. Captions need their own plate so light diagrams stay readable. */
+  plate?: boolean;
 }
 
 function findPage(pages: CaptionPage[], frame: number): CaptionPage | null {
@@ -23,7 +25,7 @@ function findPage(pages: CaptionPage[], frame: number): CaptionPage | null {
   return null;
 }
 
-export function Captions({ pages, preset, rtl, motion, overlays }: CaptionsProps) {
+export function Captions({ pages, preset, rtl, motion, overlays, plate = false }: CaptionsProps) {
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
   const page = findPage(pages, frame);
@@ -50,7 +52,10 @@ export function Captions({ pages, preset, rtl, motion, overlays }: CaptionsProps
         dir={rtl ? 'rtl' : 'auto'}
         style={{
           maxWidth: '88%',
-          paddingInline: width * 0.06,
+          paddingInline: plate ? fontSize * 0.7 : width * 0.06,
+          paddingBlock: plate ? fontSize * 0.28 : 0,
+          borderRadius: plate ? fontSize * 0.35 : 0,
+          background: plate ? 'rgba(15,23,42,0.9)' : 'transparent',
           textAlign: 'center',
           maxHeight: fontSize * 1.18 * 2.3,
           overflow: 'hidden',
@@ -63,7 +68,17 @@ export function Captions({ pages, preset, rtl, motion, overlays }: CaptionsProps
           const active = frame >= t.fromFrame && frame < t.toFrame;
           const spoken = frame >= t.fromFrame;
           const highlightColor = preset.palette.accent;
-          const color = active || t.highlight ? highlightColor : spoken ? preset.palette.text : preset.palette.muted;
+          const color = plate
+            ? active || t.highlight
+              ? '#fbbf24'
+              : spoken
+                ? '#f8fafc'
+                : '#cbd5e1'
+            : active || t.highlight
+              ? highlightColor
+              : spoken
+                ? preset.palette.text
+                : preset.palette.muted;
           const boxed = preset.caption.box && active;
           const tokenRtl = /[\u0590-\u05FF]/.test(t.text);
           return (
@@ -83,9 +98,9 @@ export function Captions({ pages, preset, rtl, motion, overlays }: CaptionsProps
                 padding: boxed ? `0 ${fontSize * 0.14}px` : 0,
                 textTransform: preset.caption.uppercase ? 'uppercase' : 'none',
                 transform: active && preset.caption.pop ? `scale(${1 + 0.06 * motion})` : 'none',
-                WebkitTextStroke: boxed ? '0' : `${fontSize * 0.035}px rgba(0,0,0,0.85)`,
+                WebkitTextStroke: boxed || plate ? '0' : `${fontSize * 0.035}px rgba(0,0,0,0.85)`,
                 paintOrder: 'stroke fill',
-                textShadow: `0 ${4 * u}px ${18 * u}px rgba(0,0,0,0.65)`,
+                textShadow: plate ? 'none' : `0 ${4 * u}px ${18 * u}px rgba(0,0,0,0.65)`,
               }}
             >
               {t.text}

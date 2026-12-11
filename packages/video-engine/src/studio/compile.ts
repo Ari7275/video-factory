@@ -2,12 +2,14 @@ import {
   TimelineSchema,
   outputDimensions,
   type GenerationSettings,
+  type Graphic,
   type MotionSceneType,
   type StudioPlan,
   type StudioTimings,
   type Timeline,
 } from '@vf/contracts';
 import { buildSrt, type TimedWord } from '../timeline/captions';
+import type { SpokenWord } from './align';
 
 export interface SceneWindow {
   id: string;
@@ -28,6 +30,8 @@ export function compileStudioTimeline(input: {
   settings: GenerationSettings;
   audience?: string;
   sceneDurations?: SceneWindow[];
+  /** Measured or aligned words. When present, captions follow them instead of word length. */
+  words?: SpokenWord[];
 }): CompiledStudio {
   const aspect = input.settings.aspectRatio === 'source' ? '16:9' : input.settings.aspectRatio;
   const { width, height } = outputDimensions(aspect, 1920, 1080);
@@ -45,23 +49,27 @@ export function compileStudioTimeline(input: {
   const durationInFrames = Math.max(1, Math.round(durationSec * FPS));
   const operations = new Set(input.plan.operations);
   const rtl = input.plan.language === 'he';
+  const illustrated = input.plan.graphics.filter((graphic) => graphic.enabled !== false);
   const words: TimedWord[] = [];
   let wordIndex = 0;
-  for (const window of windows) {
-    const scene = input.plan.scenes.find((item) => item.id === window.id);
-    if (!scene?.spokenText) continue;
-    for (const word of timeWords(scene.spokenText, window.startSec, window.endSec)) {
-      words.push({
-        i: wordIndex,
-        text: word.text,
-        start: word.start,
-        end: word.end,
-        highlight: false,
-        confidence: null,
-        reliable: true,
+  const supplied = (input.words ?? []).filter((word) => word.text && word.end > word.start);
+  const spoken = supplied.length
+    ? supplied
+    : windows.flatMap((window) => {
+        const scene = input.plan.scenes.find((item) => item.id === window.id);
+        return scene?.spokenText ? timeWords(scene.spokenText, window.startSec, window.endSec) : [];
       });
-      wordIndex += 1;
-    }
+  for (const word of spoken) {
+    words.push({
+      i: wordIndex,
+      text: word.text,
+      start: word.start,
+      end: word.end,
+      highlight: false,
+      confidence: null,
+      reliable: true,
+    });
+    wordIndex += 1;
   }
   const pages = captionPages(words, FPS);
   const audience = input.audience?.trim() || null;
@@ -77,7 +85,7 @@ export function compileStudioTimeline(input: {
     style: input.settings.style,
     intensity: input.settings.animationIntensity,
     colorGrade: 'none',
-    styleLook: operations.has('color'),
+    styleLook: illustrated.length ? false : operations.has('color'),
     title: input.plan.title,
     videoSrc: '',
     sourceWidth: width,
@@ -88,27 +96,31 @@ export function compileStudioTimeline(input: {
     cuts: [{ srcStart: 0, srcEnd: durationSec, outStart: 0 }],
     zooms: [],
     drift: false,
-    overlays: input.plan.scenes.map((scene, index) => {
-      const window = windows[index]!;
-      const fromFrame = Math.round(window.startSec * FPS);
-      const toFrame = Math.round(window.endSec * FPS);
-      return {
-        id: scene.id,
-        type: motionType(scene.visual, scene.items.length),
-        fromFrame,
-        durationInFrames: Math.max(1, toFrame - fromFrame),
-        headline: scene.title,
-        subtext: scene.visual === 'title' ? audience : null,
-        items: scene.items,
-        value: null,
-        icon: null,
-        placement: 'center',
-      };
-    }),
-    graphics: [],
+    overlays: illustrated.length
+      ? []
+      : input.plan.scenes.map((scene, index) => {
+          const window = windows[index]!;
+          const fromFrame = Math.round(window.startSec * FPS);
+          const toFrame = Math.round(window.endSec * FPS);
+          return {
+            id: scene.id,
+            type: motionType(scene.visual, scene.items.length),
+            fromFrame,
+            durationInFrames: Math.max(1, toFrame - fromFrame),
+            headline: scene.title,
+            subtext: scene.visual === 'title' ? audience : null,
+            items: scene.items,
+            value: null,
+            icon: null,
+            placement: 'center' as const,
+          };
+        }),
+    graphics: illustrated.map((graphic) => placeGraphic(graphic, windows, operations.has('transitions'))),
     layout: 'single',
-    transition: { style: 'none', fadeInOut: operations.has('transitions') },
-    soundEffects: [],
+    transition: { style: illustrated.length && operations.has('transitions') ? 'fade' : 'none', fadeInOut: operations.has('transitions') },
+    soundEffects: input.plan.soundEffects
+      .filter((effect) => effect.at >= 0 && effect.at < durationSec)
+      .map((effect) => ({ frame: Math.min(durationInFrames - 1, Math.round(effect.at * FPS)), kind: effect.kind })),
     captions: { enabled: operations.has('captions') && pages.length > 0, pages },
     showProgressBar: operations.has('animations'),
   });
@@ -117,6 +129,29 @@ export function compileStudioTimeline(input: {
     timings: { durationSec, scenes: windows, narration: [] },
     srt: buildSrt(words, rtl),
   };
+}
+
+function placeGraphic(graphic: Graphic, windows: { id: string; startSec: number; endSec: number }[], fade: boolean) {
+  const window = windows.find((item) => item.id === graphic.id);
+  const start = window?.startSec ?? graphic.start;
+  const end = Math.max(start + 0.8, window?.endSec ?? graphic.end);
+  const { start: _start, end: _end, ...rest } = graphic;
+  return {
+    ...rest,
+    fromFrame: Math.round(start * FPS),
+    durationInFrames: Math.max(1, Math.round((end - start) * FPS)),
+    elements: fade ? fadeElements(rest.elements) : rest.elements,
+  };
+}
+
+function fadeElements(elements: Graphic['elements']): Graphic['elements'] {
+  return elements.map((element) => {
+    if (element.type === 'group' || element.tracks.some((track) => track.prop === 'opacity') || element.tracks.length >= 6) return element;
+    return {
+      ...element,
+      tracks: [...element.tracks, { prop: 'opacity', keys: [{ t: 0, v: 0, ease: 'easeOut' }, { t: 0.16, v: 1, ease: 'easeOut' }] }],
+    };
+  });
 }
 
 function motionType(visual: StudioPlan['scenes'][number]['visual'], items: number): MotionSceneType {
@@ -164,7 +199,8 @@ function captionPages(words: TimedWord[], fps: number) {
     chars = 0;
   };
   for (const word of words) {
-    if (bucket.length && (chars + word.text.length > 42 || bucket.length >= 8)) flush();
+    const sentenceEnd = /[.!?׃]$/.test(bucket[bucket.length - 1]?.text ?? '');
+    if (bucket.length && (chars + word.text.length > 42 || bucket.length >= 8 || sentenceEnd)) flush();
     bucket.push(word);
     chars += word.text.length + 1;
   }
