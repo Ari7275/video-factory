@@ -65,8 +65,8 @@ export function UsagePage() {
   return (
     <div>
       <PageHeader
-        title="AI usage"
-        description="Account windows come from Codex. The counts below are only the calls Video Factory made. Token totals are not the subscription percentage, and they are not an estimate of how many videos are left."
+        title="Usage"
+        description="Videos made from a document, a recording, or a script do not appear here, because they do not call a model. These numbers are only the AI calls this app made. They are not your subscription balance, and they are not a count of videos left."
         actions={
           <Button size="sm" variant="secondary" onClick={() => { void account.refetch(); void summary.refetch(); }} loading={account.isFetching || summary.isFetching}>
             Refresh

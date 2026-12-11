@@ -5,6 +5,7 @@ import { Clapperboard, Eye, Film, Layers, Pencil, Save, Trash2, Undo2 } from 'lu
 import { VideoFactoryComposition } from '@vf/motion-library';
 import { graphicLabel, OPERATION_META, type AiEditPlan, type Timeline, type TimelineGraphic, type VersionDto } from '@vf/contracts';
 import { api } from '@/lib/api';
+import { Storyboard } from './Storyboard';
 import { cn, formatDuration } from '@/lib/utils';
 import { Badge, Button, Card, CardContent, CardDescription, CardHeader, CardTitle, EmptyState, ErrorBanner, Input, Segmented } from './ui';
 
@@ -279,11 +280,12 @@ function GraphicList({ timeline, draft, setDraft, onSeek }: {
   );
 }
 
-export function EditorPanel({ version }: { version: VersionDto }) {
+export function EditorPanel({ version, onStudioEdit }: { version: VersionDto; onStudioEdit?: () => void }) {
   const qc = useQueryClient();
   const ready = version.artifacts.some((a) => a.name === 'final.mp4' || a.name === 'preview.mp4');
   const timelineQ = useQuery({ queryKey: ['timeline', version.id], queryFn: () => api.timeline(version.id), enabled: ready });
   const planQ = useQuery({ queryKey: ['plan', version.id], queryFn: () => api.plan(version.id), enabled: !!version.planId });
+  const studioQ = useQuery({ queryKey: ['studio-plan', version.id], queryFn: () => api.studioPlan(version.id), enabled: ready && !version.planId, retry: false });
   const playerRef = useRef<PlayerRef>(null);
   const [frame, setFrame] = useState(0);
   const [mode, setMode] = useState<'live' | 'preview' | 'final'>('live');
@@ -302,6 +304,13 @@ export function EditorPanel({ version }: { version: VersionDto }) {
     p.addEventListener('frameupdate', onFrame);
     return () => p.removeEventListener('frameupdate', onFrame);
   }, [timelineQ.data, mode]);
+
+  useEffect(() => {
+    if (!studioQ.data || mode !== 'live') return;
+    const p = playerRef.current;
+    if (!p) return;
+    p.seekTo(Math.min(45, Math.floor((timelineQ.data?.fps ?? 30) * 1.2)));
+  }, [studioQ.data, timelineQ.data, mode]);
 
   const dirty = useMemo(() => JSON.stringify(draft) !== JSON.stringify(planQ.data?.plan ?? null), [draft, planQ.data]);
   const seek = (f: number) => {
@@ -378,7 +387,9 @@ export function EditorPanel({ version }: { version: VersionDto }) {
             <CardHeader>
               <CardTitle>Timeline</CardTitle>
               <CardDescription>
-                {formatDuration(t.durationInFrames / t.fps)} · {t.cuts.length} cuts · {(t.graphics ?? []).filter((g) => g.enabled !== false).length} graphics · {t.overlays.length} motion scenes · {t.zooms.length} zooms · click to seek
+                {studioQ.data
+                  ? `${formatDuration(t.durationInFrames / t.fps)} · ${t.overlays.length} scene${t.overlays.length === 1 ? '' : 's'} · click to jump`
+                  : `${formatDuration(t.durationInFrames / t.fps)} · ${t.cuts.length} cuts · ${(t.graphics ?? []).filter((g) => g.enabled !== false).length} graphics · ${t.overlays.length} scenes · click to jump`}
               </CardDescription>
             </CardHeader>
             <CardContent>
@@ -386,7 +397,8 @@ export function EditorPanel({ version }: { version: VersionDto }) {
             </CardContent>
           </Card>
         ) : null}
-        <Card>
+        {studioQ.data ? <Storyboard version={version} plan={studioQ.data.plan} onUpdated={() => onStudioEdit?.()} /> : null}
+        {!studioQ.data ? <Card>
           <CardHeader className="flex-row items-start justify-between">
             <div>
               <CardTitle>Scenes</CardTitle>
@@ -418,7 +430,7 @@ export function EditorPanel({ version }: { version: VersionDto }) {
               </div>
             ) : null}
           </CardContent>
-        </Card>
+        </Card> : null}
         {planQ.data ? (
           <Card>
             <CardHeader>

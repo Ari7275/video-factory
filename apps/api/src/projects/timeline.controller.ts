@@ -25,6 +25,7 @@ export class TimelineController {
     // base.mp4 lives at projects/<id>/stages/audio_mix/<hash>/base.mp4
     const parts = base.split('/');
     const hash = parts[parts.length - 2];
-    return { ...timeline, videoSrc: `/api/media/stage/${version.projectId}/audio_mix/${hash}/base.mp4` };
+    const stage = parts[parts.length - 3];
+    return { ...timeline, videoSrc: `/api/media/stage/${version.projectId}/${stage}/${hash}/base.mp4` };
   }
 }

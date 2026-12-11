@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Film, Loader2, Plus } from 'lucide-react';
 import type { ProjectSummaryDto } from '@vf/contracts';
 import { STAGES } from '@vf/contracts';
+import { stageWords } from '@/lib/words';
 import { api } from '@/lib/api';
 import { formatDuration, relativeTime } from '@/lib/utils';
 import { PageHeader } from '@/components/AppLayout';
@@ -15,7 +16,7 @@ function ProjectCard({ p }: { p: ProjectSummaryDto }) {
   return (
     <Link
       to={`/projects/${p.id}`}
-      className="group overflow-hidden rounded-lg border border-border bg-panel transition hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-xl hover:shadow-black/30"
+      className="group overflow-hidden rounded-lg border border-border bg-panel transition hover:border-primary/40"
     >
       <div className="relative aspect-[4/5] overflow-hidden bg-gradient-to-b from-muted to-background">
         {p.thumbnailUrl ? (
@@ -25,16 +26,16 @@ function ProjectCard({ p }: { p: ProjectSummaryDto }) {
             <Film className="size-8" />
           </div>
         )}
-        <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 to-transparent p-3 pt-10">
+        <div className="absolute right-2 top-2 rounded bg-black/70 px-1.5 py-0.5 text-[11px] text-white/90">{formatDuration(p.durationSec)}</div>
+        <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 to-transparent p-3 pt-8">
           <div className="flex items-center justify-between">
             <StatusBadge status={p.status} />
-            <span className="rounded bg-black/50 px-1.5 py-0.5 font-mono text-[11px] text-white/90">{formatDuration(p.durationSec)}</span>
           </div>
           {running ? (
             <div className="mt-2">
               <Progress value={p.latestJob!.progress} className="h-1 bg-white/15" />
               <p className="mt-1 flex items-center gap-1 text-[11px] text-white/80">
-                <Loader2 className="size-3 animate-spin" /> {stageLabel ?? 'Queued'}
+                <Loader2 className="size-3 animate-spin" /> {p.latestJob?.currentStage ? stageWords(p.latestJob.currentStage, stageLabel ?? 'Working') : 'Waiting'}
               </p>
             </div>
           ) : null}
@@ -57,12 +58,12 @@ export function DashboardPage() {
   return (
     <div>
       <PageHeader
-        title="Projects"
-        description="Upload any video, describe the edit in your own words, and get a finished MP4."
+        title="Videos"
+        description="Start from footage, a recording, a document, or words you write."
         actions={
           <Button asChild>
             <Link to="/new">
-              <Plus /> New project
+              <Plus /> New video
             </Link>
           </Button>
         }
@@ -77,12 +78,12 @@ export function DashboardPage() {
         ) : !q.data?.length ? (
           <EmptyState
             icon={<Film />}
-            title="No projects yet"
-            description="Create your first project by uploading a video (MP4, MOV, WebM). Any content works, with or without speech."
+            title="No videos yet"
+            description="Make one from footage you filmed, a voice recording, a document, or a script. Nothing is invented beyond what you provide."
             action={
               <Button asChild>
                 <Link to="/new">
-                  <Plus /> New project
+                  <Plus /> New video
                 </Link>
               </Button>
             }

@@ -29,8 +29,8 @@ export function TranscriptEditor({ projectId, versionId, canRerender }: { projec
     return (
       <EmptyState
         icon={<FileText />}
-        title="No transcript"
-        description="A transcript is created during the “Transcribe speech” stage. It is skipped when the video has no audio or transcription is turned off in the generation settings."
+        title="No captions to edit here"
+        description="Captions show up after speech is written down. For a video made from your own words, edit the scenes in the Video tab instead."
       />
     );
   }

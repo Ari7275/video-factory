@@ -18,7 +18,7 @@ import { Button, Card, CardContent, CardDescription, CardHeader, CardTitle, Empt
 const TABS = ['processing', 'preview', 'transcript', 'revise', 'versions', 'export', 'setup'] as const;
 type Tab = (typeof TABS)[number];
 
-function SetupTab({ projectId, instructions, settings, hasSource, onStarted }: { projectId: string; instructions: string; settings: GenerationSettings; hasSource: boolean; onStarted: () => void }) {
+function SetupTab({ projectId, instructions, settings, hasSource, studio, onStarted }: { projectId: string; instructions: string; settings: GenerationSettings; hasSource: boolean; studio: boolean; onStarted: () => void }) {
   const qc = useQueryClient();
   const [text, setText] = useState(instructions);
   const [s, setS] = useState(settings);
@@ -35,7 +35,9 @@ function SetupTab({ projectId, instructions, settings, hasSource, onStarted }: {
     setError(null);
     try {
       if (generate) {
-        await api.generate(projectId, { instructions: text, settings: s, regeneratePlan: fresh });
+        await api.updateProject(projectId, { instructions: text, settings: s });
+        if (studio && !hasSource) await api.generateStudio(projectId);
+        else await api.generate(projectId, { instructions: text, settings: s, regeneratePlan: fresh });
         onStarted();
       } else await api.updateProject(projectId, { instructions: text, settings: s });
       await qc.invalidateQueries({ queryKey: ['project', projectId] });
@@ -50,19 +52,23 @@ function SetupTab({ projectId, instructions, settings, hasSource, onStarted }: {
     <div className="grid max-w-6xl gap-5 xl:grid-cols-2">
       <Card>
         <CardHeader>
-          <CardTitle>Editing instructions</CardTitle>
-          <CardDescription>Used for the next generation. Revisions are made from the Revise tab.</CardDescription>
+          <CardTitle>{studio && !hasSource ? 'Notes' : 'What should change?'}</CardTitle>
+          <CardDescription>
+            {studio && !hasSource
+              ? 'Making this video again uses the same material and does not call an AI account. Edit scenes from the Video tab when you want different words.'
+              : 'Used the next time the footage is edited. Ask for a specific change from the Changes tab.'}
+          </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
           <Textarea rows={8} value={text} onChange={(e) => setText(e.target.value)} placeholder="Describe the edit…" />
-          <SwitchRow label="Force a fresh AI plan" description="Ignore the cached plan for identical inputs" checked={fresh} onCheckedChange={setFresh} />
+          {studio && !hasSource ? null : <SwitchRow label="Plan the edit again" description="Ignore a saved plan and ask the AI account for a new one" checked={fresh} onCheckedChange={setFresh} />}
           {error ? <ErrorBanner title="Could not start" message={error} /> : null}
           <div className="flex justify-end gap-2">
             <Button variant="secondary" loading={busy === 'save'} onClick={() => run(false)}>
               Save
             </Button>
-            <Button loading={busy === 'gen'} disabled={!hasSource} onClick={() => run(true)}>
-              <Sparkles /> Generate edit
+            <Button loading={busy === 'gen'} disabled={!hasSource && !studio} onClick={() => run(true)}>
+              <Sparkles /> {studio && !hasSource ? 'Make the video' : 'Edit the footage'}
             </Button>
           </div>
         </CardContent>
@@ -83,6 +89,7 @@ export function ProjectPage() {
   const { id = '', tab: tabParam } = useParams();
   const navigate = useNavigate();
   const qc = useQueryClient();
+  const studioQ = useQuery({ queryKey: ['studio', id], queryFn: () => api.studio(id), enabled: !!id });
   const q = useQuery({
     queryKey: ['project', id],
     queryFn: () => api.project(id),
@@ -141,8 +148,10 @@ export function ProjectPage() {
             <span>
               {p.source.originalFilename} · {formatDuration(p.source.probe?.durationSec)} · {p.source.probe?.video?.displayWidth}×{p.source.probe?.video?.displayHeight} · {formatBytes(p.source.sizeBytes)}
             </span>
+          ) : studioQ.data?.brief ? (
+            <span>{studioQ.data.brief.mode === 'audio' ? 'From a recording' : studioQ.data.brief.mode === 'document' ? 'From a document' : 'From your words'} · made on this computer</span>
           ) : (
-            'No source video uploaded'
+            'Nothing added yet'
           )
         }
         actions={
@@ -156,9 +165,9 @@ export function ProjectPage() {
                 />
               </div>
             ) : null}
-            {!busy && p.source ? (
+            {!busy && (p.source || studioQ.data?.brief) ? (
               <Button variant="secondary" onClick={() => setTab('setup')}>
-                <Sparkles /> {p.versions.length ? 'Regenerate' : 'Generate'}
+                <Sparkles /> {p.versions.length ? 'Make again' : 'Make the video'}
               </Button>
             ) : null}
             <Button variant="ghost" size="icon" onClick={remove} aria-label="Delete project">
@@ -171,16 +180,16 @@ export function ProjectPage() {
         <Tabs value={tab} onValueChange={setTab}>
           <TabsList className="mb-6 w-full">
             <TabsTrigger value="processing">
-              <Activity /> Processing
+              <Activity /> Progress
             </TabsTrigger>
             <TabsTrigger value="preview">
-              <Clapperboard /> Preview & timeline
+              <Clapperboard /> Video
             </TabsTrigger>
             <TabsTrigger value="transcript">
-              <FileText /> Transcript
+              <FileText /> Captions
             </TabsTrigger>
             <TabsTrigger value="revise">
-              <MessageSquareText /> Revise
+              <MessageSquareText /> Changes
             </TabsTrigger>
             <TabsTrigger value="versions">
               <GitBranch /> Versions ({p.versions.length})
@@ -189,7 +198,7 @@ export function ProjectPage() {
               <Download /> Export
             </TabsTrigger>
             <TabsTrigger value="setup">
-              <SlidersHorizontal /> Instructions & settings
+              <SlidersHorizontal /> Setup
             </TabsTrigger>
           </TabsList>
           <TabsContent value="processing">
@@ -199,18 +208,27 @@ export function ProjectPage() {
               <EmptyState
                 icon={<Activity />}
                 title="Not processed yet"
-                description="Set your instructions and settings, then generate the edit."
+                description="Say what you want, then make the video."
                 action={<Button onClick={() => setTab('setup')}>Open instructions & settings</Button>}
               />
             )}
           </TabsContent>
-          <TabsContent value="preview">{version ? <EditorPanel key={version.id} version={version} /> : null}</TabsContent>
+          <TabsContent value="preview">{version ? <EditorPanel key={version.id} version={version} onStudioEdit={() => setTab('processing')} /> : null}</TabsContent>
           <TabsContent value="transcript">
             <TranscriptEditor projectId={p.id} versionId={version?.id ?? null} canRerender={!!version?.planId && !busy} />
           </TabsContent>
           <TabsContent value="revise">
-            {busy ? <ErrorBanner title="A job is running" message="Wait for it to finish (or cancel it) before starting a revision." /> : null}
-            <RevisionPanel projectId={p.id} base={version} onStarted={() => setTab('processing')} />
+            {busy ? <ErrorBanner title="A job is running" message="Wait for it to finish, or cancel it, before starting another change." /> : null}
+            {studioQ.data?.brief && !version?.planId ? (
+              <EmptyState
+                icon={<MessageSquareText />}
+                title="Edit the scenes"
+                description="This video was built from your material on this computer. Change the words on each scene in the Video tab. That renders a new version and keeps this one."
+                action={<Button onClick={() => setTab('preview')}>Open the video</Button>}
+              />
+            ) : (
+              <RevisionPanel projectId={p.id} base={version} onStarted={() => setTab('processing')} />
+            )}
           </TabsContent>
           <TabsContent value="versions">
             <VersionHistory
@@ -227,7 +245,14 @@ export function ProjectPage() {
             <ExportPanel version={version} />
           </TabsContent>
           <TabsContent value="setup">
-            <SetupTab projectId={p.id} instructions={p.instructions} settings={p.settings} hasSource={!!p.source} onStarted={() => setTab('processing')} />
+            <SetupTab
+              projectId={p.id}
+              instructions={p.instructions}
+              settings={p.settings}
+              hasSource={!!p.source}
+              studio={!!studioQ.data?.brief}
+              onStarted={() => setTab('processing')}
+            />
           </TabsContent>
         </Tabs>
       </div>

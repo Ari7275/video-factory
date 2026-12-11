@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Circle, CircleDashed, FileJson, Loader2, RotateCcw, Square, XCircle, Zap } from 'lucide-react';
 import type { JobDto, StageDto } from '@vf/contracts';
 import { api } from '@/lib/api';
+import { AI_STAGES, stageWords } from '@/lib/words';
 import { useJobStream, type LogLine } from '@/lib/useJobStream';
 import { cn, formatElapsed } from '@/lib/utils';
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, ErrorBanner, Progress } from './ui';
@@ -45,7 +46,7 @@ function LogView({ logs }: { logs: LogLine[] }) {
   return (
     <Card className="flex min-h-0 flex-col">
       <CardHeader className="flex-row items-center justify-between pb-3">
-        <CardTitle>Logs</CardTitle>
+        <CardTitle>Technical details</CardTitle>
         <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
           <input type="checkbox" checked={showDebug} onChange={(e) => setShowDebug(e.target.checked)} /> verbose
         </label>
@@ -102,22 +103,24 @@ export function ProcessingView({ projectId, initialJob }: { projectId: string; i
             <div className="flex items-center gap-2">
               <p className="text-sm font-semibold">
                 {job.status === 'succeeded'
-                  ? (job.quality?.label ?? 'Render completed')
+                  ? job.kind === 'studio'
+                    ? 'Your video is ready'
+                    : (job.quality?.label ?? 'The video is ready')
                   : job.status === 'failed'
-                    ? 'Processing failed'
+                    ? 'Something stopped the video'
                     : job.status === 'cancelled'
                       ? 'Cancelled'
                       : job.status === 'awaiting_input'
-                        ? 'Waiting for an editing plan'
+                        ? 'The edit needs a plan from you'
                         : running
-                          ? running.label
-                          : 'Queued'}
+                          ? stageWords(running.name, running.label)
+                          : 'Waiting to start'}
               </p>
-              <Badge tone={connected ? 'success' : 'neutral'}>{connected ? 'live' : 'offline'}</Badge>
+              {!connected && active ? <Badge tone="neutral">Reconnecting</Badge> : null}
             </div>
             <Progress value={job.progress} className="mt-3 h-2" indicatorClassName={job.status === 'failed' ? 'bg-destructive' : undefined} />
             <p className="mt-2 text-xs text-muted-foreground">
-              {Math.round(job.progress * 100)}% · elapsed {formatElapsed(elapsed)} · attempt {job.attempts || 1} · {job.kind}
+              {Math.round(job.progress * 100)}% of the work is finished · {formatElapsed(elapsed)} elapsed. This is not a time estimate.
             </p>
           </div>
           <div className="flex gap-2">
@@ -128,17 +131,23 @@ export function ProcessingView({ projectId, initialJob }: { projectId: string; i
             ) : null}
             {['failed', 'cancelled', 'awaiting_input'].includes(job.status) ? (
               <Button onClick={() => act('retry')} loading={busy === 'retry'}>
-                <RotateCcw /> {job.status === 'awaiting_input' ? 'Retry with AI' : 'Retry'}
+                <RotateCcw /> Try again
               </Button>
             ) : null}
             {planProblem || job.status === 'awaiting_input' ? (
               <Button variant="secondary" onClick={() => setManualOpen(true)}>
-                <FileJson /> Import plan JSON
+                <FileJson /> Import a saved plan
               </Button>
             ) : null}
           </div>
         </CardContent>
       </Card>
+
+      <p className="text-sm text-muted-foreground">
+        {job.kind === 'studio'
+          ? 'This video is being made on this computer from your material. No AI model is called.'
+          : 'Deciding the edit, and reviewing it, can use your signed-in AI account. A step marked Reused was not called again.'}
+      </p>
 
       {job.error && job.status !== 'cancelled' ? (
         <ErrorBanner title={job.status === 'awaiting_input' ? 'Manual plan required' : `Failed at “${failedStage?.label ?? job.currentStage}”`} message={job.error.message} hint={job.error.hint}>
@@ -180,10 +189,10 @@ export function ProcessingView({ projectId, initialJob }: { projectId: string; i
         </Card>
       ) : null}
 
-      <div className="grid gap-5 xl:grid-cols-[minmax(0,420px)_minmax(0,1fr)]">
+      <div className="flex flex-col gap-5">
         <Card>
           <CardHeader className="pb-2">
-            <CardTitle>Pipeline stages</CardTitle>
+            <CardTitle>What’s happening</CardTitle>
           </CardHeader>
           <ol className="px-3 pb-3">
             {job.stages.map((s, i) => (
@@ -191,8 +200,13 @@ export function ProcessingView({ projectId, initialJob }: { projectId: string; i
                 <div className="flex items-center gap-2.5">
                   <StageIcon s={s} />
                   <span className="w-5 text-right font-mono text-[10px] text-muted-foreground">{i + 1}</span>
-                  <span className={cn('flex-1 text-sm', s.status === 'pending' && 'text-muted-foreground')}>{s.label}</span>
-                  {s.cached ? <Badge tone="success">cached</Badge> : null}
+                  <span className={cn('flex-1 text-sm', s.status === 'pending' && 'text-muted-foreground')}>
+                    {stageWords(s.name, s.label)}
+                    {job.kind !== 'studio' && AI_STAGES.has(s.name) && !['pending', 'skipped'].includes(s.status) ? (
+                      <span className="ml-2 text-[11px] text-muted-foreground">Uses your AI account</span>
+                    ) : null}
+                  </span>
+                  {s.cached ? <Badge tone="success">Reused</Badge> : null}
                   <span className="font-mono text-[11px] text-muted-foreground">{stageElapsed(s, now)}</span>
                 </div>
                 {s.status === 'running' ? <Progress value={s.progress} className="ml-[3.25rem] mt-1.5 h-1 w-auto" /> : null}
@@ -202,7 +216,12 @@ export function ProcessingView({ projectId, initialJob }: { projectId: string; i
             ))}
           </ol>
         </Card>
-        <LogView logs={logs} />
+        <details className="min-w-0">
+          <summary className="cursor-pointer text-sm text-muted-foreground">Technical details</summary>
+          <div className="mt-3">
+            <LogView logs={logs} />
+          </div>
+        </details>
       </div>
       <ManualPlanDialog open={manualOpen} onOpenChange={setManualOpen} versionId={job.versionId} />
     </div>

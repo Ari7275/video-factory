@@ -12,6 +12,10 @@ import type {
   ManualPlanRequestDto,
   ProjectDetailDto,
   ProjectSummaryDto,
+  StudioBrief,
+  StudioPlan,
+  StudioPlanDto,
+  StudioStateDto,
   Timeline,
   TranscriptDto,
   VersionDto,
@@ -76,6 +80,11 @@ export const api = {
     request<ProjectDetailDto>('PATCH', `/api/projects/${id}`, patch),
   deleteProject: (id: string) => request<void>('DELETE', `/api/projects/${id}`),
   generate: (id: string, req: GenerateRequest) => request<JobDto>('POST', `/api/projects/${id}/generate`, req),
+  studio: (id: string) => request<StudioStateDto>('GET', `/api/projects/${id}/studio`),
+  saveStudio: (id: string, brief: StudioBrief) => request<StudioStateDto>('PUT', `/api/projects/${id}/studio`, brief),
+  generateStudio: (id: string) => request<JobDto>('POST', `/api/projects/${id}/studio/generate`),
+  studioPlan: (versionId: string) => request<StudioPlanDto>('GET', `/api/versions/${versionId}/studio-plan`),
+  saveStudioPlan: (versionId: string, plan: StudioPlan) => request<JobDto>('PUT', `/api/versions/${versionId}/studio-plan`, { plan }),
   revise: (id: string, instructions: string, baseVersionId?: string) =>
     request<JobDto>('POST', `/api/projects/${id}/revisions`, { instructions, baseVersionId }),
   transcript: (id: string, versionId?: string) =>
@@ -100,10 +109,18 @@ export const api = {
 };
 
 /** Uploads with progress reporting (fetch has no upload progress). */
+export function uploadStudioAsset(projectId: string, file: File, role: 'source' | 'narration' | 'music', onProgress: (f: number) => void): Promise<StudioStateDto> {
+  return uploadForm<StudioStateDto>(`/api/projects/${projectId}/assets?role=${role}`, file, onProgress);
+}
+
 export function uploadSource(projectId: string, file: File, onProgress: (f: number) => void): Promise<ProjectDetailDto> {
+  return uploadForm<ProjectDetailDto>(`/api/projects/${projectId}/source`, file, onProgress);
+}
+
+function uploadForm<T>(url: string, file: File, onProgress: (f: number) => void): Promise<T> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', `/api/projects/${projectId}/source`);
+    xhr.open('POST', url);
     xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
     xhr.onload = () => {
       let data: { message?: string } | null = null;
@@ -112,7 +129,7 @@ export function uploadSource(projectId: string, file: File, onProgress: (f: numb
       } catch {
         /* non-JSON */
       }
-      if (xhr.status >= 200 && xhr.status < 300) resolve(data as unknown as ProjectDetailDto);
+      if (xhr.status >= 200 && xhr.status < 300) resolve(data as T);
       else reject(new ApiError(data?.message ?? `Upload failed (${xhr.status})`, xhr.status));
     };
     xhr.onerror = () => reject(new ApiError('Network error during upload', 0));

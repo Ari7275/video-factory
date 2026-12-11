@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-export const STAGE_NAMES = [
+const VIDEO_STAGE_NAMES = [
   'probe',
   'normalize',
   'analyze_visual',
@@ -19,6 +19,11 @@ export const STAGE_NAMES = [
   'final_render',
   'export',
 ] as const;
+
+/** Studio jobs only. Footage jobs never run these. */
+const STUDIO_STAGE_NAMES = ['studio_ingest', 'studio_plan', 'studio_narrate', 'studio_compose', 'studio_render'] as const;
+
+export const STAGE_NAMES = [...VIDEO_STAGE_NAMES, ...STUDIO_STAGE_NAMES] as const;
 
 export const StageNameSchema = z.enum(STAGE_NAMES);
 export type StageName = z.infer<typeof StageNameSchema>;
@@ -50,6 +55,11 @@ export const STAGES: readonly StageDescriptor[] = [
   { name: 'validate_render', label: 'Validate rendered result', weight: 2, scope: 'version' },
   { name: 'final_render', label: 'Render final MP4', weight: 24, scope: 'version' },
   { name: 'export', label: 'Produce export artifacts', weight: 1, scope: 'version' },
+  { name: 'studio_ingest', label: 'Read the material', weight: 4, scope: 'version' },
+  { name: 'studio_plan', label: 'Shape the video', weight: 2, scope: 'version' },
+  { name: 'studio_narrate', label: 'Prepare the voice', weight: 8, scope: 'version' },
+  { name: 'studio_compose', label: 'Lay out the scenes', weight: 2, scope: 'version' },
+  { name: 'studio_render', label: 'Render the video', weight: 24, scope: 'version' },
 ];
 
 export const StageStatusSchema = z.enum([
@@ -74,7 +84,7 @@ export const JobStatusSchema = z.enum([
 ]);
 export type JobStatus = z.infer<typeof JobStatusSchema>;
 
-export const JobKindSchema = z.enum(['generate', 'revise', 'transcribe', 'rerender']);
+export const JobKindSchema = z.enum(['generate', 'revise', 'transcribe', 'rerender', 'studio']);
 export type JobKind = z.infer<typeof JobKindSchema>;
 
 export const ErrorInfoSchema = z.object({

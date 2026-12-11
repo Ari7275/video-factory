@@ -1,0 +1,562 @@
+import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { copyFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import type { DataSource } from 'typeorm';
+import {
+  StudioAssetSchema,
+  StudioBriefSchema,
+  StudioPlanSchema,
+  StudioSectionsDocumentSchema,
+  StudioSectionSchema,
+  type Language,
+  type StageName,
+  type StudioAsset,
+  type StudioBrief,
+  type StudioPlan,
+  type StudioSection,
+  type StudioTimings,
+} from '@vf/contracts';
+import {
+  concatAudio,
+  convertToWav,
+  extractDocument,
+  extractFrame,
+  extractSpeechAudio,
+  fitAudioDuration,
+  generateAmbientBed,
+  mixVoiceWithBed,
+  muxAudioOntoVideo,
+  probeMedia,
+  renderSolidVideo,
+  resolveSystemVoice,
+  scaleVideo,
+  systemSpeechAvailable,
+  synthesizeSpeech,
+  writeSilenceWav,
+  type MediaTools,
+} from '@vf/media-processing';
+import { isModelPresent, modelPath, transcribeWithWhisper } from '@vf/transcription';
+import { compileStudioTimeline, getBundle, motionLibraryHash, planStudioLocal, renderTimelineStill, renderTimelineVideo } from '@vf/video-engine';
+import { ProjectEntity, RenderJobEntity, VideoVersionEntity, type ProcessingStageEntity } from '../entities';
+import { CancelledError, StageError } from '../common/errors';
+import { hashObject } from '../common/hash';
+import type { WorkspaceService } from '../common/workspace.service';
+import type { SettingsService } from '../settings/settings.service';
+interface StudioRunArgs {
+  job: RenderJobEntity;
+  project: ProjectEntity;
+  version: VideoVersionEntity;
+  rows: ProcessingStageEntity[];
+  signal: AbortSignal;
+  db: DataSource;
+  ws: WorkspaceService;
+  settings: SettingsService;
+  apiOrigin: string;
+  log(stage: StageName | null, level: 'info' | 'warn' | 'error' | 'debug', message: string): Promise<void>;
+  saveStage(row: ProcessingStageEntity): Promise<void>;
+  saveJob(): Promise<void>;
+  computeProgress(): number;
+  setProgress(value: number): void;
+}
+
+interface Cached<T> {
+  outputs: T;
+  dir: string;
+  hash: string;
+}
+
+/** Builds a video from a document, a recording, or written words. This path never calls a model. */
+export async function runStudioJob(args: StudioRunArgs): Promise<void> {
+  const { job, project, version, rows, signal, ws, settings } = args;
+  const tools = await settings.mediaTools();
+  const app = await settings.get();
+  let lastSave = 0;
+  const touch = async (row: ProcessingStageEntity, force = false) => {
+    args.setProgress(args.computeProgress());
+    const now = Date.now();
+    if (!force && now - lastSave < 700) return;
+    lastSave = now;
+    await args.saveStage(row);
+    await args.saveJob();
+  };
+
+  const run = async <T extends Record<string, unknown>>(
+    name: StageName,
+    versionNo: number,
+    inputs: Record<string, unknown>,
+    produce: (dir: string, note: (fraction: number) => void) => Promise<T>,
+    ready: (outputs: T, dir: string) => boolean,
+    summary: (outputs: T) => string,
+    apply?: (result: Cached<T>) => Promise<void>,
+  ): Promise<Cached<T>> => {
+    if (signal.aborted) throw new CancelledError();
+    const row = rows.find((item) => item.name === name);
+    if (!row) throw new StageError('MISSING_STAGE', `The “${name}” step is missing from this job.`);
+    job.currentStage = name;
+    const hash = hashObject({ stageVersion: versionNo, ...inputs });
+    const dir = ws.stageDir(project.id, name, hash);
+    const marker = path.join(dir, 'stage.json');
+    row.inputHash = hash;
+    row.inputs = { stageVersion: versionNo, ...inputs };
+    let outputs: T | null = null;
+    let cached = false;
+    if (existsSync(marker)) {
+      try {
+        const saved = JSON.parse(await readFile(marker, 'utf8')) as { outputs: T };
+        if (ready(saved.outputs, dir)) {
+          outputs = saved.outputs;
+          cached = true;
+        }
+      } catch {
+        outputs = null;
+      }
+    }
+    if (!outputs) {
+      row.status = 'running';
+      row.progress = 0;
+      row.cached = false;
+      row.attempts += 1;
+      row.startedAt = new Date();
+      row.error = null;
+      await touch(row, true);
+      await args.log(name, 'info', `▶ ${rowLabel(name)}`);
+      await mkdir(dir, { recursive: true });
+      outputs = await produce(dir, (fraction) => {
+        row.progress = Math.max(0, Math.min(1, fraction));
+        void touch(row);
+      });
+      if (signal.aborted) throw new CancelledError();
+      const tmp = `${marker}.tmp`;
+      await writeFile(tmp, JSON.stringify({ outputs }, null, 2));
+      await rename(tmp, marker);
+      await args.log(name, 'info', summary(outputs));
+    } else {
+      await args.log(name, 'info', `Reused “${rowLabel(name)}”. It was not done again.`);
+    }
+    row.status = cached ? 'cached' : 'succeeded';
+    row.cached = cached;
+    row.progress = 1;
+    row.outputs = outputs;
+    row.summary = summary(outputs).slice(0, 300);
+    row.startedAt = row.startedAt ?? new Date();
+    row.finishedAt = new Date();
+    await touch(row, true);
+    const result = { outputs, dir, hash };
+    await apply?.(result);
+    return result;
+  };
+
+  const brief = await readBrief(ws, project.id);
+  const assets = await readAssets(ws, project.id);
+  const overridePath = path.join(ws.versionDir(project.id, version.id), 'studio-plan.override.json');
+
+  const ingested = await run(
+    'studio_ingest',
+    1,
+    {
+      brief,
+      assets: assets.map((asset) => ({ id: asset.id, sha256: asset.sha256, kind: asset.kind, role: asset.role })),
+      language: version.settings.language,
+      whisper: brief.mode === 'audio' ? app.whisperModel : null,
+    },
+    async (dir) => {
+      const doc = await collectSections({ brief, assets, dir, tools, app, ws, settings, language: version.settings.language, signal, log: (message) => args.log('studio_ingest', 'info', message) });
+      await writeJson(dir, 'sections.json', doc);
+      for (const warning of doc.warnings) await args.log('studio_ingest', 'warn', warning);
+      return { sections: doc.sections.length, warnings: doc.warnings.length, language: doc.language };
+    },
+    (_outputs, dir) => existsSync(path.join(dir, 'sections.json')),
+    (outputs) => `Read ${outputs.sections} section${outputs.sections === 1 ? '' : 's'}${outputs.warnings ? `, with ${outputs.warnings} note${outputs.warnings === 1 ? '' : 's'}` : ''}.`,
+  );
+
+  const planned = await run(
+    'studio_plan',
+    1,
+    { sections: ingested.hash, brief, title: project.name, override: existsSync(overridePath) ? await fileHash(overridePath) : null },
+    async (dir) => {
+      if (brief.planning === 'provider') {
+        throw new StageError(
+          'STUDIO_PLANNING_NOT_AUTHORIZED',
+          'This video is set to use an AI planner, and that call is not started on its own.',
+          'Leave planning on this computer. It does not use your AI account.',
+          false,
+        );
+      }
+      const sections = StudioSectionsDocumentSchema.parse(JSON.parse(await readFile(path.join(ingested.dir, 'sections.json'), 'utf8')));
+      let plan: StudioPlan;
+      let provider: 'local' | 'edited' = 'local';
+      let truncated = false;
+      if (existsSync(overridePath)) {
+        plan = StudioPlanSchema.parse(JSON.parse(await readFile(overridePath, 'utf8')));
+        provider = 'edited';
+        await args.log('studio_plan', 'info', 'Using your scene edits. No AI model was called.');
+      } else {
+        const recording = sections.sections.find((section) => section.endSec !== null);
+        const result = planStudioLocal({
+          title: project.name,
+          sections: sections.sections,
+          language: version.settings.language === 'auto' ? (sections.language ?? 'auto') : version.settings.language,
+          targetDurationSec: brief.targetDurationSec,
+          narration: brief.narration,
+          mode: brief.mode,
+          music: brief.music,
+          recordingDurationSec: recording ? Math.max(...sections.sections.map((section) => section.endSec ?? 0)) : null,
+        });
+        plan = result.plan;
+        truncated = result.truncated;
+        await args.log('studio_plan', 'info', 'The storyboard was shaped from your words on this computer. No AI model was called.');
+      }
+      await writeJson(dir, 'studio-plan.json', plan);
+      return { scenes: plan.scenes.length, provider, truncated, language: plan.language };
+    },
+    (_outputs, dir) => existsSync(path.join(dir, 'studio-plan.json')),
+    (outputs) => {
+      const scenes = Number(outputs.scenes);
+      return `${scenes} scene${scenes === 1 ? '' : 's'} · ${outputs.provider === 'edited' ? 'your edits' : 'from your material'}${outputs.truncated ? ' · some source text was shortened to fit' : ''}. No AI model was called.`;
+    },
+  );
+
+  const narrated = await run(
+    'studio_narrate',
+    1,
+    { plan: planned.hash, voice: brief.voice, rate: brief.rate, narration: brief.narration, assets: assets.map((asset) => asset.sha256) },
+    async (dir, note) => narrate({ dir, tools, brief, assets, ws, planPath: path.join(planned.dir, 'studio-plan.json'), signal, note, log: (message) => args.log('studio_narrate', 'info', message) }),
+    (outputs, dir) => outputs.audioFile === null || existsSync(path.join(dir, String(outputs.audioFile))),
+    (outputs) => (outputs.mode === 'silent' ? 'No narration. The words stay on screen.' : outputs.mode === 'track' ? 'Using your recording as the voice.' : `Spoke on this computer${outputs.voice ? ` with ${outputs.voice}` : ''}.`),
+  );
+
+  const composed = await run(
+    'studio_compose',
+    1,
+    {
+      plan: planned.hash,
+      narration: narrated.hash,
+      aspect: version.settings.aspectRatio,
+      style: version.settings.style,
+      intensity: version.settings.animationIntensity,
+      music: brief.music,
+      audience: brief.audience,
+    },
+    async (dir) => {
+      const plan = StudioPlanSchema.parse(JSON.parse(await readFile(path.join(planned.dir, 'studio-plan.json'), 'utf8')));
+      const beats = JSON.parse(await readFile(path.join(narrated.dir, 'beats.json'), 'utf8')) as { sceneDurations: { id: string; durationSec: number }[]; audioFile: string | null };
+      const compiled = compileStudioTimeline({
+        plan,
+        settings: version.settings,
+        audience: brief.audience,
+        sceneDurations: beats.sceneDurations,
+      });
+      const durationSec = compiled.timeline.durationInFrames / compiled.timeline.fps;
+      await renderSolidVideo(tools, path.join(dir, 'base.mp4'), { width: compiled.timeline.width, height: compiled.timeline.height, fps: compiled.timeline.fps, durationSec }, { signal });
+      let mix: string | null = null;
+      const voice = beats.audioFile ? path.join(narrated.dir, beats.audioFile) : null;
+      if (plan.operations.includes('music')) {
+        const bed = path.join(dir, 'bed.m4a');
+        const supplied = assets.find((asset) => asset.role === 'music');
+        if (supplied) await convertToWav(tools, ws.abs(supplied.src), path.join(dir, 'bed.wav'), { signal });
+        else {
+          await generateAmbientBed(tools, bed, durationSec, version.settings.style === 'energetic' ? 'energetic' : version.settings.style === 'educational' ? 'focused' : 'calm', { signal });
+          await convertToWav(tools, bed, path.join(dir, 'bed.wav'), { signal });
+        }
+        if (voice) {
+          await mixVoiceWithBed(tools, voice, path.join(dir, 'bed.wav'), path.join(dir, 'mix.wav'), durationSec, { signal });
+          mix = 'mix.wav';
+        } else {
+          await fitAudioDuration(tools, path.join(dir, 'bed.wav'), path.join(dir, 'mix.wav'), durationSec, { signal });
+          mix = 'mix.wav';
+        }
+      } else if (voice) {
+        await copyFile(voice, path.join(dir, 'mix.wav'));
+        mix = 'mix.wav';
+      }
+      const timings: StudioTimings = {
+        ...compiled.timings,
+        narration: mix ? [{ src: mix, startSec: 0, durationSec }] : [],
+      };
+      await writeJson(dir, 'timeline.json', compiled.timeline);
+      await writeJson(dir, 'studio-timings.json', timings);
+      if (compiled.srt.trim()) await writeFile(path.join(dir, 'captions.srt'), compiled.srt);
+      return { durationSec, width: compiled.timeline.width, height: compiled.timeline.height, mix, captions: compiled.srt.trim() ? 'captions.srt' : null };
+    },
+    (outputs, dir) => existsSync(path.join(dir, 'base.mp4')) && existsSync(path.join(dir, 'timeline.json')) && (outputs.mix === null || existsSync(path.join(dir, 'mix.wav'))),
+    (outputs) => `Picture is ${outputs.width}×${outputs.height}, ${Number(outputs.durationSec).toFixed(1)}s.`,
+  );
+
+  await run(
+    'studio_render',
+    1,
+    { compose: composed.hash, bundle: await motionLibraryHash(), resolution: version.settings.finalResolution },
+    async (dir, note) => {
+      const timeline = JSON.parse(await readFile(path.join(composed.dir, 'timeline.json'), 'utf8')) as ReturnType<typeof compileStudioTimeline>['timeline'];
+      timeline.videoSrc = `${args.apiOrigin}/api/media/stage/${project.id}/studio_compose/${composed.hash}/base.mp4`;
+      const serveUrl = await getBundle(ws.cacheDir, (message) => void args.log('studio_render', 'info', message), note);
+      const raw = path.join(dir, 'render.mp4');
+      const withAudio = path.join(dir, 'final.mp4');
+      const scale = version.settings.finalResolution === '1080p' ? 1 : 2 / 3;
+      await renderTimelineVideo({
+        serveUrl,
+        timeline,
+        output: raw,
+        scale,
+        quality: 'final',
+        concurrency: app.renderConcurrency,
+        signal,
+        onProgress: (fraction) => note(fraction * 0.9),
+        onLog: (message) => void args.log('studio_render', 'info', message),
+      });
+      const mix = composed.outputs.mix ? path.join(composed.dir, String(composed.outputs.mix)) : null;
+      if (mix) await muxAudioOntoVideo(tools, raw, mix, withAudio, { signal });
+      else await copyFile(raw, withAudio);
+      await rm(raw, { force: true });
+      const probe = await probeMedia(tools, withAudio, signal);
+      if (!probe.video || probe.durationSec < 0.4) {
+        throw new StageError('RENDER_INVALID', 'The finished file has no playable picture.', 'Try the video again.', true);
+      }
+      if (mix && !probe.audio) throw new StageError('RENDER_INVALID', 'The finished file is missing its audio.', 'Try the video again.', true);
+      const short = Math.min(probe.video.displayWidth, probe.video.displayHeight);
+      const previewFilter = probe.video.displayWidth >= probe.video.displayHeight ? 'scale=-2:720' : 'scale=720:-2';
+      if (short > 720) await scaleVideo(tools, withAudio, path.join(dir, 'preview.mp4'), previewFilter, !!probe.audio, { signal });
+      else await copyFile(withAudio, path.join(dir, 'preview.mp4'));
+      const at = Math.min(1, probe.durationSec / 3);
+      await extractFrame(tools, withAudio, at, path.join(dir, 'thumbnail.png'), { width: 540, signal });
+      await extractFrame(tools, withAudio, at, path.join(dir, 'still-01.png'), { width: 640, signal });
+      await copyFile(path.join(planned.dir, 'studio-plan.json'), path.join(dir, 'studio-plan.json'));
+      await copyFile(path.join(ingested.dir, 'sections.json'), path.join(dir, 'studio-sections.json'));
+      await copyFile(path.join(composed.dir, 'timeline.json'), path.join(dir, 'timeline.json'));
+      await copyFile(path.join(composed.dir, 'studio-timings.json'), path.join(dir, 'studio-timings.json'));
+      await copyFile(path.join(composed.dir, 'base.mp4'), path.join(dir, 'base.mp4'));
+      const captions = path.join(composed.dir, 'captions.srt');
+      if (existsSync(captions)) await copyFile(captions, path.join(dir, 'captions.srt'));
+      note(1);
+      return { durationSec: probe.durationSec, hasAudio: !!probe.audio, width: probe.video.displayWidth, height: probe.video.displayHeight };
+    },
+    (_outputs, dir) => existsSync(path.join(dir, 'final.mp4')) && existsSync(path.join(dir, 'preview.mp4')),
+    (outputs) => `Playable ${outputs.width}×${outputs.height} video, ${Number(outputs.durationSec).toFixed(1)}s${outputs.hasAudio ? ', with audio' : ''}.`,
+    async (result) => {
+      const names = ['final.mp4', 'preview.mp4', 'thumbnail.png', 'timeline.json', 'studio-plan.json', 'studio-sections.json', 'studio-timings.json', 'base.mp4', ...(existsSync(path.join(result.dir, 'captions.srt')) ? ['captions.srt'] : [])];
+      const artifacts = Object.fromEntries(names.map((name) => [name, ws.rel(path.join(result.dir, name))]));
+      await args.db.getRepository(VideoVersionEntity).update(version.id, {
+        artifacts,
+        stills: [`/api/media/stage/${project.id}/studio_render/${result.hash}/still-01.png`],
+        durationSec: Number(result.outputs.durationSec),
+      });
+      await args.db.getRepository(ProjectEntity).update(project.id, { thumbnailPath: artifacts['thumbnail.png'], currentVersionId: version.id });
+    },
+  );
+}
+
+function rowLabel(name: StageName) {
+  return (
+    {
+      studio_ingest: 'Reading your material',
+      studio_plan: 'Shaping the video',
+      studio_narrate: 'Preparing the voice',
+      studio_compose: 'Laying out the scenes',
+      studio_render: 'Rendering the video',
+    } as Partial<Record<StageName, string>>
+  )[name] ?? name;
+}
+
+async function collectSections(input: {
+  brief: StudioBrief;
+  assets: StudioAsset[];
+  dir: string;
+  tools: MediaTools;
+  app: Awaited<ReturnType<SettingsService['get']>>;
+  ws: WorkspaceService;
+  settings: SettingsService;
+  language: Language;
+  signal: AbortSignal;
+  log: (message: string) => Promise<void>;
+}): Promise<ReturnType<typeof StudioSectionsDocumentSchema.parse>> {
+  const warnings: string[] = [];
+  const sections: StudioSection[] = [];
+  let language: 'he' | 'en' | null = null;
+  if (input.assets.some((asset) => asset.kind === 'image' || asset.kind === 'video')) {
+    warnings.push('Photos and extra videos are kept with the project. This version does not place them in the picture.');
+  }
+  for (const asset of input.assets.filter((item) => item.kind === 'document')) {
+    let extracted;
+    try {
+      extracted = await extractDocument(input.ws.abs(asset.src));
+    } catch (error) {
+      throw new StageError('DOCUMENT_UNREADABLE', error instanceof Error ? error.message : 'The document could not be read.', 'Try a text, Markdown, PDF, Word, or PowerPoint file with real text.', false);
+    }
+    warnings.push(...extracted.warnings);
+    if (!extracted.textExtractable) continue;
+    for (const section of extracted.sections) {
+      sections.push(
+        StudioSectionSchema.parse({
+          id: `s${sections.length + 1}`,
+          assetId: asset.id,
+          page: section.page,
+          heading: section.heading,
+          text: section.text,
+          startSec: null,
+          endSec: null,
+        }),
+      );
+    }
+  }
+  const recording = input.assets.find((asset) => asset.kind === 'audio' && (asset.role === 'narration' || input.brief.mode === 'audio'));
+  if (recording && input.brief.mode === 'audio') {
+    const binary = await input.settings.whisperBinary();
+    if (!binary) throw new StageError('WHISPER_MISSING', 'whisper.cpp is not installed, so the recording cannot be transcribed.', 'Run `pnpm setup`, or start from written words instead.', false);
+    if (!(await isModelPresent(input.ws.modelsDir, input.app.whisperModel))) {
+      throw new StageError('WHISPER_MODEL_MISSING', `The speech model “${input.app.whisperModel}” is not downloaded.`, 'Download it from Setup, or run `pnpm setup`.', false);
+    }
+    const wav = path.join(input.dir, 'speech.wav');
+    await extractSpeechAudio(input.tools, input.ws.abs(recording.src), wav, { signal: input.signal });
+    const probe = await probeMedia(input.tools, input.ws.abs(recording.src), input.signal);
+    await input.log(`Transcribing on this computer with ${input.app.whisperModel}.`);
+    const transcript = await transcribeWithWhisper({
+      binary,
+      modelPath: modelPath(input.ws.modelsDir, input.app.whisperModel),
+      model: input.app.whisperModel,
+      language: input.language,
+      audioPath: wav,
+      workDir: path.join(input.dir, 'whisper'),
+      durationSec: probe.durationSec || 1,
+      signal: input.signal,
+      onLog: () => undefined,
+    });
+    if (!transcript.words.length) {
+      throw new StageError('NO_SPEECH', 'No speech was found in the recording.', 'Try another recording, or start from written words.', false);
+    }
+    language = transcript.language;
+    sections.length = 0;
+    const pieces = transcript.segments.length
+      ? transcript.segments
+      : [{ text: transcript.words.map((word) => word.text).join(' '), start: transcript.words[0]!.start, end: transcript.words[transcript.words.length - 1]!.end }];
+    for (const piece of pieces) {
+      const text = piece.text.trim();
+      if (!text) continue;
+      sections.push(
+        StudioSectionSchema.parse({
+          id: `s${sections.length + 1}`,
+          assetId: recording.id,
+          page: null,
+          heading: null,
+          text,
+          startSec: Math.max(0, piece.start),
+          endSec: Math.max(piece.start + 0.2, piece.end),
+        }),
+      );
+    }
+    await writeJson(input.dir, 'transcript.json', transcript);
+  }
+  if (!sections.length && input.brief.sourceText.trim()) {
+    const parts = input.brief.sourceText
+      .split(/\n\s*\n/)
+      .map((part) => part.trim())
+      .filter(Boolean);
+    for (const part of parts.length ? parts : [input.brief.sourceText.trim()]) {
+      sections.push(
+        StudioSectionSchema.parse({
+          id: `s${sections.length + 1}`,
+          assetId: null,
+          page: null,
+          heading: null,
+          text: part.slice(0, 20_000),
+          startSec: null,
+          endSec: null,
+        }),
+      );
+    }
+  }
+  if (!sections.length) {
+    throw new StageError('STUDIO_EMPTY', 'There is nothing to make a video from yet.', 'Add a document, a recording, or the words you want on screen.', false);
+  }
+  return StudioSectionsDocumentSchema.parse({ language, warnings: warnings.slice(0, 30), sections });
+}
+
+async function narrate(input: {
+  dir: string;
+  tools: MediaTools;
+  brief: StudioBrief;
+  assets: StudioAsset[];
+  ws: WorkspaceService;
+  planPath: string;
+  signal: AbortSignal;
+  note: (fraction: number) => void;
+  log: (message: string) => Promise<void>;
+}): Promise<{ mode: 'track' | 'clips' | 'silent'; audioFile: string | null; voice: string | null }> {
+  const plan = StudioPlanSchema.parse(JSON.parse(await readFile(input.planPath, 'utf8')));
+  const recording = input.assets.find((asset) => asset.kind === 'audio' && (asset.role === 'narration' || input.brief.mode === 'audio'));
+  if (recording && (input.brief.narration === 'recording' || input.brief.mode === 'audio')) {
+    const duration = plan.scenes.reduce((total, scene) => total + scene.durationSec, 0);
+    await fitAudioDuration(input.tools, input.ws.abs(recording.src), path.join(input.dir, 'voice.wav'), duration, { signal: input.signal });
+    await writeJson(input.dir, 'beats.json', { audioFile: 'voice.wav', sceneDurations: plan.scenes.map((scene) => ({ id: scene.id, durationSec: scene.durationSec })) });
+    return { mode: 'track', audioFile: 'voice.wav', voice: null };
+  }
+  if (input.brief.narration !== 'system') {
+    await writeJson(input.dir, 'beats.json', { audioFile: null, sceneDurations: plan.scenes.map((scene) => ({ id: scene.id, durationSec: scene.durationSec })) });
+    return { mode: 'silent', audioFile: null, voice: null };
+  }
+  if (!systemSpeechAvailable()) {
+    throw new StageError('SPEECH_UNAVAILABLE', 'Spoken narration needs the macOS speech synthesizer, which is not available.', 'Choose “Text on screen” and make the video again.', false);
+  }
+  let voice: string | null;
+  try {
+    voice = await resolveSystemVoice(input.brief.voice, plan.language, input.signal);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'No speaking voice is available.';
+    throw new StageError('SPEECH_VOICE_MISSING', message, plan.language === 'he'
+        ? 'On this Mac the Hebrew voice is Carmit. If it is really missing: System Settings → Accessibility → Spoken Content → System Voice → Manage Voices, then download Hebrew. Or choose “Text on screen”.'
+        : 'Choose “Text on screen” and make the video again.', false);
+  }
+  const pieces: string[] = [];
+  const sceneDurations: { id: string; durationSec: number }[] = [];
+  for (let index = 0; index < plan.scenes.length; index++) {
+    const scene = plan.scenes[index]!;
+    input.note(index / plan.scenes.length);
+    if (!scene.spokenText.trim()) {
+      const gap = path.join(input.dir, `${scene.id}-gap.wav`);
+      await writeSilenceWav(input.tools, gap, scene.durationSec, { signal: input.signal });
+      pieces.push(gap);
+      sceneDurations.push({ id: scene.id, durationSec: scene.durationSec });
+      continue;
+    }
+    const aiff = path.join(input.dir, `${scene.id}.aiff`);
+    const wav = path.join(input.dir, `${scene.id}.wav`);
+    await synthesizeSpeech({ text: scene.spokenText, aiffPath: aiff, voice, rate: input.brief.rate, signal: input.signal });
+    await convertToWav(input.tools, aiff, wav, { signal: input.signal });
+    await rm(aiff, { force: true });
+    const measured = (await probeMedia(input.tools, wav, input.signal)).durationSec;
+    const duration = Math.max(scene.durationSec, measured + 0.25);
+    const fitted = path.join(input.dir, `${scene.id}-fit.wav`);
+    await fitAudioDuration(input.tools, wav, fitted, duration, { signal: input.signal });
+    pieces.push(fitted);
+    sceneDurations.push({ id: scene.id, durationSec: duration });
+  }
+  await concatAudio(input.tools, pieces, path.join(input.dir, 'voice.wav'), { signal: input.signal });
+  await writeJson(input.dir, 'beats.json', { audioFile: 'voice.wav', sceneDurations });
+  await input.log(voice ? `Speaking with ${voice}.` : 'Speaking with the computer’s default voice.');
+  return { mode: 'clips', audioFile: 'voice.wav', voice };
+}
+
+async function readBrief(ws: WorkspaceService, projectId: string): Promise<StudioBrief> {
+  const file = path.join(ws.projectDir(projectId), 'studio', 'brief.json');
+  if (!existsSync(file)) throw new StageError('STUDIO_BRIEF_MISSING', 'This project has no creative brief.', 'Describe the video and start again.', false);
+  return StudioBriefSchema.parse(JSON.parse(await readFile(file, 'utf8')));
+}
+
+async function readAssets(ws: WorkspaceService, projectId: string): Promise<StudioAsset[]> {
+  const file = path.join(ws.projectDir(projectId), 'studio', 'assets.json');
+  if (!existsSync(file)) return [];
+  const parsed = JSON.parse(await readFile(file, 'utf8')) as unknown;
+  if (!Array.isArray(parsed)) return [];
+  return parsed.map((asset) => StudioAssetSchema.parse(asset));
+}
+
+async function writeJson(dir: string, name: string, value: unknown) {
+  await mkdir(dir, { recursive: true });
+  const tmp = path.join(dir, `${name}.tmp`);
+  await writeFile(tmp, JSON.stringify(value, null, 2));
+  await rename(tmp, path.join(dir, name));
+}
+
+async function fileHash(file: string) {
+  return createHash('sha256').update(await readFile(file)).digest('hex').slice(0, 16);
+}
