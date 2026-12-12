@@ -12,6 +12,12 @@ import type {
   ManualPlanRequestDto,
   ProjectDetailDto,
   ProjectSummaryDto,
+  StudioBrief,
+  StudioPlan,
+  StudioPlanDto,
+  SpeechPreviewRequest,
+  SpeechStatusDto,
+  StudioStateDto,
   Timeline,
   TranscriptDto,
   VersionDto,
@@ -76,6 +82,11 @@ export const api = {
     request<ProjectDetailDto>('PATCH', `/api/projects/${id}`, patch),
   deleteProject: (id: string) => request<void>('DELETE', `/api/projects/${id}`),
   generate: (id: string, req: GenerateRequest) => request<JobDto>('POST', `/api/projects/${id}/generate`, req),
+  studio: (id: string) => request<StudioStateDto>('GET', `/api/projects/${id}/studio`),
+  saveStudio: (id: string, brief: StudioBrief) => request<StudioStateDto>('PUT', `/api/projects/${id}/studio`, brief),
+  generateStudio: (id: string) => request<JobDto>('POST', `/api/projects/${id}/studio/generate`),
+  studioPlan: (versionId: string) => request<StudioPlanDto>('GET', `/api/versions/${versionId}/studio-plan`),
+  saveStudioPlan: (versionId: string, plan: StudioPlan) => request<JobDto>('PUT', `/api/versions/${versionId}/studio-plan`, { plan }),
   revise: (id: string, instructions: string, baseVersionId?: string) =>
     request<JobDto>('POST', `/api/projects/${id}/revisions`, { instructions, baseVersionId }),
   transcript: (id: string, versionId?: string) =>
@@ -97,13 +108,34 @@ export const api = {
   retryJob: (id: string) => request<JobDto>('POST', `/api/jobs/${id}/retry`),
   accountUsage: () => request<AccountQuotaDto>('GET', '/api/usage/account'),
   usage: (from?: string, to?: string) => request<UsageSummaryDto>('GET', `/api/usage${from || to ? `?${new URLSearchParams({ ...(from ? { from } : {}), ...(to ? { to } : {}) })}` : ''}`),
+  speechStatus: () => request<SpeechStatusDto>('GET', '/api/speech'),
+  previewSpeech: async (body: SpeechPreviewRequest) => {
+    const res = await fetch('/api/speech/preview', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      throw new ApiError(data?.message ?? res.statusText, res.status, data);
+    }
+    return URL.createObjectURL(await res.blob());
+  },
 };
 
 /** Uploads with progress reporting (fetch has no upload progress). */
+export function uploadStudioAsset(projectId: string, file: File, role: 'source' | 'narration' | 'music', onProgress: (f: number) => void): Promise<StudioStateDto> {
+  return uploadForm<StudioStateDto>(`/api/projects/${projectId}/assets?role=${role}`, file, onProgress);
+}
+
 export function uploadSource(projectId: string, file: File, onProgress: (f: number) => void): Promise<ProjectDetailDto> {
+  return uploadForm<ProjectDetailDto>(`/api/projects/${projectId}/source`, file, onProgress);
+}
+
+function uploadForm<T>(url: string, file: File, onProgress: (f: number) => void): Promise<T> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', `/api/projects/${projectId}/source`);
+    xhr.open('POST', url);
     xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
     xhr.onload = () => {
       let data: { message?: string } | null = null;
@@ -112,7 +144,7 @@ export function uploadSource(projectId: string, file: File, onProgress: (f: numb
       } catch {
         /* non-JSON */
       }
-      if (xhr.status >= 200 && xhr.status < 300) resolve(data as unknown as ProjectDetailDto);
+      if (xhr.status >= 200 && xhr.status < 300) resolve(data as T);
       else reject(new ApiError(data?.message ?? `Upload failed (${xhr.status})`, xhr.status));
     };
     xhr.onerror = () => reject(new ApiError('Network error during upload', 0));

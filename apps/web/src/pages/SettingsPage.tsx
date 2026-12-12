@@ -64,8 +64,8 @@ export function SettingsPage() {
   return (
     <div>
       <PageHeader
-        title="Settings & health"
-        description="Everything runs locally. No paid API is used unless you explicitly allow it."
+        title="Setup"
+        description="Footage edits can use your signed-in AI account. Videos made from a document, a recording, or a script stay on this computer and do not."
         actions={
           <Button onClick={save} loading={saving} disabled={!draft}>
             {saved ? 'Saved' : 'Save settings'}

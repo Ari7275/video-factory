@@ -3,7 +3,7 @@ import { constants } from 'node:fs';
 import { access, readFile, statfs } from 'node:fs/promises';
 import path from 'node:path';
 import type { HealthCheck, HealthReport, WhisperModel } from '@vf/contracts';
-import { runProcess } from '@vf/media-processing';
+import { chatterboxPython, runProcess } from '@vf/media-processing';
 import { downloadModel, isModelPresent, modelPath, whisperVersion } from '@vf/transcription';
 import { SettingsService } from './settings.service';
 import { WorkspaceService } from '../common/workspace.service';
@@ -64,6 +64,15 @@ export class HealthService {
       status: present ? 'ok' : 'error',
       detail: present ? modelPath(this.ws.modelsDir, s.whisperModel) : 'Model file is missing or incomplete.',
       hint: present ? null : 'Download it from this page, or run `pnpm setup`.',
+    });
+
+    const chatterbox = chatterboxPython(this.ws.root);
+    add({
+      id: 'chatterbox',
+      label: 'Chatterbox narration',
+      status: chatterbox ? 'ok' : 'warning',
+      detail: chatterbox ? `English uses local Multilingual V3 at ${chatterbox}. Hebrew uses the Mac voice.` : 'Not installed. Narration uses the Mac voice for Hebrew and English.',
+      hint: chatterbox ? 'Hebrew stays on the Mac voice. Chatterbox did not pronounce Hebrew intelligibly on this computer.' : 'Run `bash scripts/setup-chatterbox.sh` for local English narration. Hebrew already uses the Mac voice. No speech API is used.',
     });
 
     const remotionCheck = await this.remotionVersions();

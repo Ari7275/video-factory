@@ -12,3 +12,7 @@ export * from './timeline/cuts';
 export * from './timeline/captions';
 export * from './timeline/build';
 export * from './render/remotion';
+export * from './studio/local-plan';
+export * from './studio/compile';
+export * from './studio/align';
+export * from './studio/provider-plan';

@@ -32,6 +32,7 @@ import { WorkspaceService } from '../common/workspace.service';
 import { SettingsService } from '../settings/settings.service';
 import { UsageService } from '../usage/usage.service';
 import { STAGE_DEFINITIONS } from './stages';
+import { runStudioJob } from './studio-run';
 import type { StageContext, StageResult } from './types';
 
 const STAGE_META = new Map(STAGES.map((s, i) => [s.name, { ...s, order: i }]));
@@ -56,7 +57,7 @@ function qualityForJob(
 ): JobQualityDto | null {
   if (status === 'queued' || status === 'running') return { state: 'processing', label: qualityLabel('processing'), summary: null, findings: [], coverage: null, repair: null };
   if (status === 'failed') return { state: 'failed', label: qualityLabel('failed'), summary: null, findings: [], coverage: null, repair: null };
-  const review = rows.find((r) => r.name === 'quality_review');
+  const review = rows.find((r) => r.name === 'quality_review') ?? rows.find((r) => r.name === 'studio_review');
   const stored = review?.outputs?.quality as JobQualityDto | undefined;
   if (stored?.state && stored.label) return stored;
   if (status !== 'succeeded' || !review?.outputs) return null;
@@ -85,9 +86,12 @@ function qualityForJob(
 }
 const ACTIVE_JOB_STATUSES = ['queued', 'running'] as const;
 
+const VIDEO_STAGE_NAMES = STAGE_NAMES.filter((name) => !name.startsWith('studio_'));
+
 export function stagesForKind(kind: JobKind): StageName[] {
-  if (kind === 'transcribe') return STAGE_NAMES.slice(0, STAGE_NAMES.indexOf('detect_silence') + 1);
-  return [...STAGE_NAMES];
+  if (kind === 'studio') return STAGE_NAMES.filter((name) => name.startsWith('studio_'));
+  if (kind === 'transcribe') return VIDEO_STAGE_NAMES.slice(0, VIDEO_STAGE_NAMES.indexOf('detect_silence') + 1);
+  return [...VIDEO_STAGE_NAMES];
 }
 
 interface ActiveJob {
@@ -376,6 +380,14 @@ export class JobsService implements OnApplicationBootstrap, OnApplicationShutdow
           await this.execute(jobId);
         } catch (err) {
           this.logger.error(`Job ${jobId} crashed: ${(err as Error).stack}`);
+          const job = await this.jobs.findOneBy({ id: jobId });
+          if (job && (job.status === 'running' || job.status === 'queued')) {
+            job.status = 'failed';
+            job.error = toErrorInfo(err);
+            job.finishedAt = new Date();
+            await this.jobs.save(job);
+            await this.syncStatuses(job);
+          }
         }
       }
     } finally {
@@ -407,7 +419,35 @@ export class JobsService implements OnApplicationBootstrap, OnApplicationShutdow
     const computeProgress = () => rows.reduce((sum, r) => sum + (weights.get(r.name) ?? 0) * (done.includes(r.status) ? 1 : r.progress), 0) / totalWeight;
 
     try {
-      if (!project || !version || !source) throw new StageError('NOT_FOUND', 'Project, version or source media is missing.');
+      if (!project || !version) throw new StageError('NOT_FOUND', 'Project or version is missing.');
+      if (job.kind === 'studio') {
+        await runStudioJob({
+          job,
+          project,
+          version,
+          rows,
+          signal: controller.signal,
+          db: this.db,
+          ws: this.ws,
+          settings: this.settings,
+          apiOrigin: this.apiOrigin,
+          usage: this.usage,
+          aiCalls: { n: 0 },
+          log: (stage, level, message) => this.log(job, stage, level, message),
+          saveStage: async (row) => {
+            await this.stages.save(row);
+          },
+          saveJob: async () => {
+            await this.jobs.save(job);
+            await this.emitJob(jobId);
+          },
+          computeProgress,
+          setProgress: (value) => {
+            job.progress = value;
+          },
+        });
+      } else {
+      if (!source) throw new StageError('NOT_FOUND', 'Project, version or source media is missing.');
       const app = await this.settings.get();
       const tools = await this.settings.mediaTools();
       let current: ProcessingStageEntity | null = null;
@@ -531,6 +571,7 @@ export class JobsService implements OnApplicationBootstrap, OnApplicationShutdow
           }
         }
         index += 1;
+      }
       }
       job.status = 'succeeded';
       job.progress = 1;

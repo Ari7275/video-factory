@@ -12,6 +12,9 @@ import { JobsController } from './projects/jobs.controller';
 import { TimelineController } from './projects/timeline.controller';
 import { UsageService } from './usage/usage.service';
 import { UsageController } from './usage/usage.controller';
+import { StudioService } from './studio/studio.service';
+import { StudioController } from './studio/studio.controller';
+import { SpeechController } from './speech/speech.controller';
 
 const workspace = new WorkspaceService();
 
@@ -30,7 +33,7 @@ const workspace = new WorkspaceService();
     }),
     TypeOrmModule.forFeature(ENTITIES),
   ],
-  controllers: [SettingsController, ProjectsController, JobsController, TimelineController, UsageController],
-  providers: [{ provide: WorkspaceService, useValue: workspace }, SettingsService, HealthService, JobsService, ProjectsService, UsageService],
+  controllers: [SettingsController, ProjectsController, JobsController, TimelineController, UsageController, StudioController, SpeechController],
+  providers: [{ provide: WorkspaceService, useValue: workspace }, SettingsService, HealthService, JobsService, ProjectsService, UsageService, StudioService],
 })
 export class AppModule {}

@@ -204,7 +204,7 @@ export function VideoFactoryComposition(props: Timeline) {
         </Sequence>
       ))}
       {props.captions.enabled ? (
-        <Captions pages={props.captions.pages} preset={preset} rtl={rtl} motion={factors.motion} overlays={props.overlays} />
+        <Captions pages={props.captions.pages} preset={preset} rtl={rtl} motion={factors.motion} overlays={props.overlays} plate={!props.videoSrc} />
       ) : null}
       {letterbox ? (
         <>

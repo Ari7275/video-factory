@@ -34,19 +34,19 @@ export function AppLayout() {
           </div>
           <div>
             <p className="text-sm font-semibold leading-none">Video Factory</p>
-            <p className="mt-1 text-[10px] uppercase tracking-wider text-muted-foreground">Local AI editor</p>
+            <p className="mt-1 text-[11px] text-muted-foreground">On this computer</p>
           </div>
         </div>
         <nav className="flex flex-col gap-0.5 px-2">
-          <NavItem to="/" end icon={<LayoutGrid />} label="Projects" />
-          <NavItem to="/new" icon={<Plus />} label="New project" />
-          <NavItem to="/usage" icon={<Gauge />} label="AI usage" />
-          <NavItem to="/settings" icon={<Settings />} label="Settings & health" />
+          <NavItem to="/" end icon={<LayoutGrid />} label="Videos" />
+          <NavItem to="/new" icon={<Plus />} label="New video" />
+          <NavItem to="/usage" icon={<Gauge />} label="Usage" />
+          <NavItem to="/settings" icon={<Settings />} label="Setup" />
         </nav>
         <div className="mt-auto p-3">
           <NavLink to="/settings" className="flex items-center gap-2 rounded-md border border-border bg-background/50 px-2.5 py-2 text-xs text-muted-foreground hover:text-foreground">
             <span className={cn('size-2 rounded-full', ok === undefined ? 'bg-muted-foreground' : ok ? 'bg-success' : 'bg-destructive')} />
-            {ok === undefined ? 'Checking system…' : ok ? 'All systems ready' : 'Setup needs attention'}
+            {ok === undefined ? 'Checking this computer…' : ok ? 'Ready' : 'Setup needs attention'}
           </NavLink>
         </div>
       </aside>

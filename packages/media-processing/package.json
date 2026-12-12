@@ -9,6 +9,9 @@
     "typecheck": "tsc -b"
   },
   "dependencies": {
-    "@vf/contracts": "workspace:*"
+    "@vf/contracts": "workspace:*",
+    "saxes": "6.0.0",
+    "unpdf": "1.6.2",
+    "yauzl": "3.4.0"
   }
 }
