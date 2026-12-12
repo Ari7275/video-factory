@@ -112,7 +112,8 @@ Footage **What should change?** is also copied onto the project for a studio car
 | --- | --- | --- | --- |
 | Notes | Studio project, Setup. The footage label on that screen is still **What should change?** | Project text, 5,000 characters. | Saving Notes does not change the studio brief. The next studio run still uses the original script, creative instructions, voice, and planning choice. |
 | Generation settings | Project Setup, and **Default generation settings** in Setup. | Same values as the advanced section. | Saved settings are copied onto the next version. See which ones each pipeline actually uses. |
-| Scenes | Studio video, after a version exists. | Title 120 characters. Spoken line 3,200 characters. | **Update the video** renders again on the Mac and does not call a model. Illustrated pictures stay with their scenes. Spoken edits are narrated again. |
+| Scenes | Studio video, after a version exists. | Title 120 characters. Spoken line 3,200 characters. | **Update the video** renders a new version on the Mac and does not call a model, not even for review. Illustrated pictures stay with their scenes. Only scenes whose spoken words changed need new narration; unchanged words reuse the voice already recorded. |
+| Re-render without AI | Studio video, after a version exists. | — | A new version from the saved plan with the current renderer, a geometry check on this computer, and zero model calls. The earlier version and its files are kept. The recorded voice is reused when the spoken words are unchanged. Studio projects only. |
 | Revise with natural language | Footage, Changes, after a version with a plan. | 3–3,000 characters. | A new footage version. The revision changes what it asks for and keeps the rest. Studio has this control only when the project also has a footage plan. |
 
 Making a studio video again reuses a cached plan when the brief and source are unchanged, so an unchanged **AI planner** job does not spend another planning call. Changing Language re-reads the source and plans again. Changing Editing style, Animation intensity, Aspect ratio, or Final export does not by itself ask the planner to redraw. Text-card styling and the music mood follow the new style. Diagrams keep the look from the plan that was already made.
@@ -196,7 +197,7 @@ Useful contents:
 
 - Who it is for, if **Who is it for?** is also filled, keep the two identical.
 - What to emphasize, and what to leave out.
-- Visual ask: diagrams of relationships, one idea per scene, labels out of the bottom 18 percent because captions use that band.
+- Visual ask: diagrams of relationships, one idea per scene, labels kept out of the caption band. The planner and repair prompts receive the exact band for the video's aspect ratio and style (for example, in 9:16 the caption plate sits roughly between 64% and 80% of the height, above the platform UI band).
 - Tone. There is no tone field.
 - A named graphic look, when the AI planner is on: `editorial`, `scientific`, `cinematic`, `infographic`, `minimal`, `product`, or `playful`.
 
@@ -222,7 +223,7 @@ The advanced disclosure is labeled **Picture, language, and advanced options**.
 | Maximum animations | Integer 0–24, shown only for `Custom`. | The box shows 8 when empty. | Hard cap in Custom mode. | Ignored. |
 | Final export | `1080p`, `720p` | `1080p` | Render scale. `720p` is two thirds of the 1080-class frame. | Same. |
 | Limit output duration | Off, or 5–600 seconds in steps of 5. | Off. Turning it on starts at 60. | Applied only when cuts run. The schema allows up to 3,600. The slider stops at 600. | Saved. Studio uses **Length** instead and ignores this switch. |
-| Editing operations | Each is `Auto`, `On`, or `Off`. | All `Auto`. | `Auto` follows the instructions. `On` and `Off` override the planner. Operations that need speech or audio are skipped when the file has none. | Saved. Studio does not read them. Studio always builds captions, motion, and transitions. Music follows **Quiet background music**. Offline studio also applies the style's vignette treatment. |
+| Editing operations | Each is `Auto`, `On`, or `Off`. | All `Auto`. | `Auto` follows the instructions. `On` and `Off` override the planner. Operations that need speech or audio are skipped when the file has none. | Studio reads only **Captions**: `Off` burns in no captions (the SRT sidecar is still written). The other studio operations are not read; studio always builds motion and transitions. Music follows **Quiet background music**. Offline studio also applies the style's vignette treatment. |
 | Original script (optional) | Free text. | Empty. | Spelling reference. Footage only. | Hidden. |
 
 Output frames at 1080p:
@@ -358,7 +359,18 @@ Procedural silhouettes: `train`, `car`, `person`, `building`, `planet`, `star`, 
 
 Studio AI graphics are full-frame and use a solid background. Transparent graphics are coerced to solid. Footage graphics may be `transparent` (footage stays visible), `dim`, or `solid`.
 
-Each diagram may contain up to 24 nodes. Footage allows up to 24 diagrams. The studio model returns at most 12 scenes, one graphic each. Labels should stay out of the bottom 18 percent.
+Each diagram may contain up to 24 nodes (32 accepted; compiled diagrams may hold up to 80 drawn elements). Footage allows up to 24 diagrams. The studio model returns at most 12 scenes, one graphic each. Labels should stay out of the caption band given in the prompt. One malformed node is dropped on its own; it no longer drops the whole picture.
+
+Drawing rules that changed in Phase 7 (all implemented):
+
+- Gradient fills (`linear(...)`, `radial(...)`) render on objects, paths, icons, and charts. Earlier they could turn an object solid black.
+- An `ellipse` or `ring` whose width and height fractions are within about 15% is drawn as a circle, also in portrait. Connectors attach to the drawn circle. Objects keep their own proportions instead of stretching.
+- `fill: null` with a stroke draws an outline only. With neither fill nor stroke, the old accent fill is kept.
+- Shadows follow the shape. There are no dark rectangles behind round shapes.
+- Curves render smoothly. Arrowheads appear only as the line reaches them.
+- Path `sw` uses the same unit as other elements (a fraction of the frame's short side). Older plans can show thinner path lines than before.
+- The default `planet` is a plain shaded globe with no ring.
+- Fills and strokes are limited to colours and the two gradient forms; anything else, such as `url(...)`, falls back to a default colour.
 
 Looks the renderer knows: `editorial`, `scientific`, `cinematic`, `infographic`, `minimal`, `product`, `playful`. One look per video is what the prompt asks for.
 
@@ -372,7 +384,7 @@ After an illustrated studio plan exists, scene text can be edited and re-rendere
 | --- | --- |
 | Footage | Overlays animate. Intensity changes how many are requested and how strong zooms are. Subtle is about one overlay per 15–20 seconds. Balanced, one per 10–12 seconds. Bold, one per 6–8 seconds. |
 | Studio text cards | The same overlay motion, scaled by Animation intensity. |
-| Studio diagrams | Keyframed opacity, position, size, rotation, scale, draw-on, and motion along a path. Intensity does not rescale those keys. Transitions between illustrated scenes are fades. |
+| Studio diagrams | Keyframed opacity, position, size, rotation, scale, draw-on, and motion along a path. Intensity does not rescale those keys. Transitions between illustrated scenes are fades. The contract also accepts camera, environment, character, narration-cue, and motion-preset fields, but this version does not draw environments or characters yet and the planner is not told about them. Do not ask for them. |
 
 Sound-effect kinds, footage only in the finished audio: `whoosh`, `pop`, `click`, `ding`, `riser`.
 
@@ -390,7 +402,15 @@ Sound-effect kinds, footage only in the finished audio: `whoosh`, `pop`, `click`
 | Duration check | The file may differ from the timeline by up to 0.75 seconds and still pass. |
 | Where it runs | The user's Mac. The API listens on `127.0.0.1`. |
 
-Studio review stills are half-size frames. The review prompt says they do not prove animation smoothness or audio sync. A repair that only rewrites caption words is rejected, because studio captions follow the scene script.
+Studio review stills are at least 720 pixels on the short side, up to 12 frames across two or three images, picked where problems are likely: at the times of issues found by the geometry check, near the end of each scene, mid-scene, and early in a scene. The review prompt says they do not prove animation smoothness or audio sync. A repair that only rewrites caption words is rejected, because studio captions follow the scene script.
+
+### Captions and layout — Implemented
+
+- One measured caption system serves studio and footage. Pages are at most two balanced lines, measured with the real Heebo and Rubik widths, Hebrew and mixed Hebrew/English included. A single over-long word is scaled down, never clipped.
+- Studio caption pages never span two scenes, and follow the editing style's density.
+- Landscape and square captions are about 5% of the frame height. Portrait captions sit above the bottom platform UI band.
+- Before rendering, every studio video goes through a geometry check on this computer. It samples every third frame of every scene, including moving elements. When a caption would cover important picture content, it tries in order: a raised or top caption position for that page, moving the whole affected group (a label moves with its object), scaling the scene into the safe area, and reflowing text. Labels are never moved away from what they describe. Whatever cannot be fixed is passed to the review as a precise issue.
+- The check also reports low text contrast, text that leaves the frame, overlapping text, elements that are visible only briefly, and blank stretches.
 
 ## AI intelligence and call budgets — Implemented
 
@@ -409,6 +429,18 @@ The planner is Codex CLI, using the user's ChatGPT sign-in. The app does not req
 A failed attempt counts. The studio plan may retry once after invalid JSON, and each try takes a call. Economy has no second call, so one invalid plan can end the job. With the default cap of 4, a plan retry still leaves a review call. It can consume the call that would have verified a repair.
 
 Footage jobs use the app cap directly and do not use Economy / Balanced / Studio Quality. A normal footage job is one plan, one review, and one repair, plus retries, inside that cap.
+
+Review and repair rules (Phase 7, implemented):
+
+- **Retry** continues the same job budget. It does not grant a fresh set of calls.
+- A call is refused before it starts when its prompt is too large (about 80,000 estimated input tokens), and a job stops spending once its reported input passes about 400,000 tokens.
+- The model must answer from the prompt only. If it tries to run a command, read a file, or browse, the call is stopped at once and counted as one failed attempt. This is what made earlier repair calls cost 250,000–460,000 input tokens.
+- A repair sees a compact summary of only the scenes and elements its findings name. It never sees cut-off JSON.
+- Timing findings are reported but not repaired; studio scene timing follows the narration.
+- A finding is dropped only when its own element was moved and a geometry re-check passes.
+- Verification re-renders each finding at its own moment and records a result per finding. If the repair is not confirmed or makes something worse, the pre-repair picture ships and the status says the repair was rolled back.
+- A refused or failed review call no longer fails the render; the video ships labelled as not reviewed.
+- **Update the video** and **Re-render without AI** make zero model calls.
 
 Account quota is separate from the call count. **Pause below remaining (%)** can stop a call before it starts. Re-rendering an unchanged cached stage does not call the model.
 
@@ -435,7 +467,7 @@ Creative instructions never become the soundtrack by themselves. On an AI plan t
 5. Set Language to `עברית` or `English` when the script is clearly one of those. Use `Auto` for a single-language source whose script the detector can see.
 6. Hebrew narration is the Mac voice. Do not promise a Chatterbox Hebrew performance. English **Automatic** uses Chatterbox when it is installed.
 7. Use **Economy** for a short, simple diagram pass when a review still is unnecessary. Use **Balanced** for a normal lesson. Use **Studio Quality** when the source has more distinct ideas and the same four-call ceiling is acceptable. Do not describe Studio Quality as a higher call budget.
-8. Leave the bottom of every graphic clear for captions. Studio captions are on even if the operation switch says Off.
+8. Leave the caption band clear in every graphic. Studio captions follow the **Captions** operation switch; `Off` removes burned-in captions.
 9. For Footage, write a narrow instruction when the user wants a narrow edit. "Only add subtitles" is implemented. A broad adjective such as "make it engaging" allows a broad edit.
 10. Prefer 16:9 or 9:16 explicitly for studio. **Original** on a studio card becomes 16:9.
 11. Turn **Quiet background music** off when the recording or the voice must be the only sound.
@@ -448,11 +480,12 @@ Creative instructions never become the soundtrack by themselves. On an AI plan t
 - No language other than Hebrew and English for planning and narration.
 - Offline planning ignores creative instructions when it builds the storyboard.
 - The AI planner paraphrases. It is not a teleprompter.
-- Studio operation switches, animation density, the duration-limit switch, and the original-script box do not change the studio render.
+- Studio operation switches other than **Captions**, animation density, the duration-limit switch, and the original-script box do not change the studio render.
 - Studio **Original** aspect is 16:9.
 - Notes on a finished studio project do not replace the brief.
 - Economy is a single call. A retry can exhaust it.
 - Review stills do not certify lip sync, caption sync, or motion smoothness.
+- The geometry check estimates text with font tables (kerning ignored, about ±2%), and moves groups only vertically. Low-contrast text is reported, not recoloured.
 - Chatterbox Hebrew is not used. Weight licensing for commercial Chatterbox output is not settled by the MIT field alone.
 - The music bed is a simple synthesized pad unless the operator has added footage music files or uploaded a studio music asset outside the form.
 - Sound effects in a studio plan are not in the finished mix.

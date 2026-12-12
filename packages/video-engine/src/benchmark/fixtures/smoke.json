@@ -1,0 +1,94 @@
+{
+  "description": "Tiny end-to-end check of the Phase 7 wire: stage, camera, finish, transition, focus, cues, choreography and a cast character. Fields the renderer does not draw yet are carried through untouched.",
+  "settings": { "aspectRatio": "16:9", "style": "educational", "finalResolution": "1080p", "animationIntensity": "balanced" },
+  "audience": "",
+  "narration": { "mode": "system", "voice": null, "rate": 175 },
+  "frames": [1, 3, 5],
+  "plan": {
+    "title": "Smoke test",
+    "language": "en",
+    "interpretation": "A three-scene check that every Phase 7 field survives ingest, compile and render.",
+    "direction": "Space, then a room with a robot, then a closing card.",
+    "music": true,
+    "soundEffects": [],
+    "cast": [
+      { "id": "unit7", "body": "robot", "name": "Unit 7", "palette": "outfit=#94a3b8;accent=#22d3ee", "features": "eyes=round;antenna=1" }
+    ],
+    "scenes": [
+      {
+        "id": "s1",
+        "title": "Falling around the Earth",
+        "spokenText": "The Moon is falling toward the Earth, but its sideways speed keeps it missing.",
+        "purpose": "Stage, camera, focus and cue-anchored choreography.",
+        "durationSec": 6,
+        "sourceRefs": [],
+        "graphic": {
+          "id": "s1", "label": "Why the Moon orbits", "start": 0, "end": 1, "background": "solid", "color": "#050816",
+          "enabled": true, "look": "scientific", "fidelity": "conceptual",
+          "cues": ["The Moon is falling", "toward the Earth", "sideways speed"],
+          "stage": "kit=space;time=night;seed=7",
+          "camera": "zoom:0@1,c3@1.25:easeInOut;x:0@0.5,c3@0.56",
+          "finish": "vignette=0.35;glow=0.3",
+          "transition": "kind=fade;dur=0.5",
+          "focus": "moon@c1-c2",
+          "intent": { "understand": "Orbit = falling + sideways motion", "change": "Velocity arrow appears", "takeaway": "The Moon keeps missing the Earth" },
+          "nodes": [
+            { "id": "earth", "parent": null, "kind": "object", "x": 0.38, "y": 0.3, "w": 0.24, "h": 0.36, "fill": "#2563eb", "text": null, "style": "variant=earth;role=subject;depth=0", "data": "planet", "motion": "enter=grow@0;idle=spin" },
+            { "id": "path", "parent": null, "kind": "path", "x": 0.25, "y": 0.12, "w": 0.5, "h": 0.66, "fill": null, "text": null, "style": "stroke=#94a3b8;sw=0.004;dash=2;role=decor", "data": "M50 0 A50 50 0 1 1 49.9 0", "motion": "enter=draw@c1/1.2" },
+            { "id": "moon", "parent": null, "kind": "follower", "x": 0, "y": 0, "w": 0.05, "h": 0.08, "fill": "#e5e7eb", "text": null, "style": "variant=moon;role=subject", "data": "target=path;mode=repeat", "motion": "enter=pop@c1;emph=pulse@c2" },
+            { "id": "v", "parent": null, "kind": "arrow", "x": 0.62, "y": 0.16, "w": 0.16, "h": 0.0, "fill": "#22d3ee", "text": null, "style": "sw=0.006", "data": null, "motion": "enter=draw@c3/0.6;emph=nudge@0.85" },
+            { "id": "v-l", "parent": null, "kind": "label", "x": 0, "y": 0, "w": 0.2, "h": 0.06, "fill": null, "text": "sideways speed", "style": "font=0.03;lead=1;role=label", "data": "target=v;anchor=n;dy=-0.02", "motion": "enter=fade@c3" }
+          ]
+        }
+      },
+      {
+        "id": "s2",
+        "title": "The photo",
+        "spokenText": "A small robot wakes up and finds an old photo. Something about it is not real.",
+        "purpose": "Character with poses and faces, interior stage, emphasis and colour keys.",
+        "durationSec": 6,
+        "sourceRefs": [],
+        "graphic": {
+          "id": "s2", "label": "The photo", "start": 0, "end": 1, "background": "solid", "color": "#0b1020",
+          "enabled": true, "look": "cinematic", "fidelity": "illustrative",
+          "cues": ["wakes up", "an old photo", "is not real"],
+          "stage": "kit=interior;time=night;seed=4;horizon=0.7",
+          "camera": "zoom:0@1,c2@1.15:easeInOut|shake=0.05",
+          "finish": "vignette=0.45;grain=0.12;light=300",
+          "transition": "kind=push;dur=0.5",
+          "focus": "photo@c2-c3",
+          "intent": { "understand": "The robot finds a memory", "change": "The photo glitches", "takeaway": "The memory is synthetic" },
+          "nodes": [
+            { "id": "desk", "parent": null, "kind": "object", "x": 0.45, "y": 0.6, "w": 0.4, "h": 0.2, "fill": "#3f3f46", "text": null, "style": "depth=0.3;role=support", "data": "box", "motion": null },
+            { "id": "bot", "parent": null, "kind": "character", "x": 0.15, "y": 0.22, "w": 0.2, "h": 0.56, "fill": null, "text": null, "style": "role=subject", "data": "cast=unit7", "motion": "enter=rise@c1;pose=sit@0,stand@c1,reach@c2:backOut,shrug@c3;face=neutral@0,surprised@c2,sad@c3;idle=breathe" },
+            { "id": "photo", "parent": null, "kind": "rect", "x": 0.58, "y": 0.44, "w": 0.14, "h": 0.12, "fill": "#e7c27a", "text": null, "style": "radius=0.01;role=subject", "data": null, "motion": "enter=pop@c2;emph=glow@c2,shake@c3;color=#e7c27a@0,#f43f5e@c3" },
+            { "id": "tag", "parent": null, "kind": "label", "x": 0, "y": 0, "w": 0.22, "h": 0.06, "fill": "#f43f5e", "text": "SYNTHETIC", "style": "font=0.032;weight=800", "data": "target=photo;anchor=n", "motion": "enter=typewrite@c3" }
+          ]
+        }
+      },
+      {
+        "id": "s3",
+        "title": "Done",
+        "spokenText": "Every field made it through.",
+        "purpose": "Closing card with a staggered group and an exit.",
+        "durationSec": 3,
+        "sourceRefs": [],
+        "graphic": {
+          "id": "s3", "label": "Done", "start": 0, "end": 1, "background": "solid", "color": "#0f172a",
+          "enabled": true, "look": "minimal", "fidelity": "conceptual",
+          "cues": ["Every field"],
+          "stage": "kit=abstract;seed=2",
+          "camera": null, "finish": "vignette=0.2", "transition": "kind=zoom;dur=0.4", "focus": null,
+          "intent": null,
+          "nodes": [
+            { "id": "row", "parent": null, "kind": "group", "x": 0.2, "y": 0.35, "w": 0.6, "h": 0.2, "fill": null, "text": null, "style": null, "data": null, "motion": "enter=rise@c1;stagger=0.08" },
+            { "id": "b1", "parent": "row", "kind": "ellipse", "x": 0.0, "y": 0.0, "w": 0.28, "h": 1.0, "fill": "#22d3ee", "text": null, "style": null, "data": null, "motion": null },
+            { "id": "b2", "parent": "row", "kind": "ellipse", "x": 0.36, "y": 0.0, "w": 0.28, "h": 1.0, "fill": "#a78bfa", "text": null, "style": null, "data": null, "motion": null },
+            { "id": "b3", "parent": "row", "kind": "ellipse", "x": 0.72, "y": 0.0, "w": 0.28, "h": 1.0, "fill": "#f59e0b", "text": null, "style": null, "data": null, "motion": "exit=shrink@0.95" },
+            { "id": "ok", "parent": null, "kind": "text", "x": 0.2, "y": 0.6, "w": 0.6, "h": 0.1, "fill": "#e2e8f0", "text": "All fields carried", "style": "font=0.05;weight=800", "data": null, "motion": "enter=typewrite@0.3" }
+          ]
+        }
+      }
+    ]
+  }
+}

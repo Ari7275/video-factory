@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { copyFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { DataSource } from 'typeorm';
 import {
@@ -53,7 +53,7 @@ import { StudioPlanIngestError, alignScriptToSpeech, compileStudioTimeline, getB
 import { claimAiCall, guardJobTokens } from './ai-session';
 import { reviewStudioPicture } from './studio-review';
 import type { UsageService } from '../usage/usage.service';
-import { ProjectEntity, RenderJobEntity, VideoVersionEntity, type ProcessingStageEntity } from '../entities';
+import { ProcessingStageEntity, ProjectEntity, RenderJobEntity, VideoVersionEntity } from '../entities';
 import { CancelledError, StageError } from '../common/errors';
 import { hashObject } from '../common/hash';
 import type { WorkspaceService } from '../common/workspace.service';
@@ -283,11 +283,25 @@ export async function runStudioJob(args: StudioRunArgs): Promise<void> {
     },
   );
 
+  // Narration depends only on the spoken words, not on the pictures. Keying on the whole plan made every
+  // re-render or graphics edit synthesize the voice again (minutes with Chatterbox, and a different take).
+  const spokenPlan = StudioPlanSchema.parse(JSON.parse(await readFile(path.join(planned.dir, 'studio-plan.json'), 'utf8')));
   const narrated = await run(
     'studio_narrate',
     STUDIO_STAGE_VERSIONS.narrate,
-    { plan: planned.hash, voice: brief.voice, rate: brief.rate, narration: brief.narration, speechEngine: brief.speechEngine, assets: assets.map((asset) => asset.sha256), whisper: brief.narration === 'system' ? app.whisperModel : null },
-    async (dir, note) => narrate({
+    { speech: narrationKey(spokenPlan, brief.narration), transcript: brief.narration === 'recording' ? ingested.hash : null, voice: brief.voice, rate: brief.rate, narration: brief.narration, speechEngine: brief.speechEngine, assets: assets.map((asset) => asset.sha256), whisper: brief.narration === 'system' ? app.whisperModel : null },
+    async (dir, note) => {
+      const earlier = await findEarlierNarration(args.db, ws, project.id, narrationKey(spokenPlan, brief.narration), {
+        voice: brief.voice,
+        rate: brief.rate,
+        narration: brief.narration,
+        speechEngine: brief.speechEngine,
+      });
+      if (earlier) {
+        await args.log('studio_narrate', 'info', 'Reusing the narration already recorded for these exact words.');
+        return copyNarration(earlier, dir);
+      }
+      return narrate({
       dir,
       tools,
       brief,
@@ -299,9 +313,10 @@ export async function runStudioJob(args: StudioRunArgs): Promise<void> {
       signal,
       note,
       log: (message) => args.log('studio_narrate', 'info', message),
-    }),
+      });
+    },
     (outputs, dir) => outputs.audioFile === null || existsSync(path.join(dir, String(outputs.audioFile))),
-    (outputs) => (outputs.mode === 'silent' ? 'No narration. The words stay on screen.' : outputs.mode === 'track' ? 'Using your recording as the voice.' : `Spoke on this computer${outputs.voice ? ` with ${outputs.voice}` : ''}.`),
+    (outputs) => ('reused' in outputs && outputs.reused ? `Reused the narration already recorded for these words${outputs.voice ? ` (${outputs.voice})` : ''}. Nothing was spoken again.` : outputs.mode === 'silent' ? 'No narration. The words stay on screen.' : outputs.mode === 'track' ? 'Using your recording as the voice.' : `Spoke on this computer${outputs.voice ? ` with ${outputs.voice}` : ''}.`),
   );
 
   const composed = await run(
@@ -915,4 +930,83 @@ function recordCall(args: StudioRunArgs, stage: StageName, provider: string, app
     model: app.codexModel,
     reasoningEffort: app.codexReasoningEffort,
   });
+}
+
+/** Everything the voice stage reads from the plan. Graphics edits leave it unchanged, so the cached voice is reused. */
+export function narrationKey(plan: Pick<StudioPlan, 'language' | 'scenes'>, mode: string) {
+  // Planned durations only matter when there is no synthesized voice (silent scenes or a recording).
+  const timed = mode !== 'system';
+  return {
+    language: plan.language,
+    scenes: plan.scenes.map((scene) => (timed ? { id: scene.id, spokenText: scene.spokenText, durationSec: scene.durationSec } : { id: scene.id, spokenText: scene.spokenText })),
+  };
+}
+
+type VoiceSettings = { voice: unknown; rate: unknown; narration: unknown; speechEngine: unknown };
+
+/**
+ * A finished narration of this project with the same spoken words and voice settings, if one exists.
+ * Older runs keyed narration on the plan hash, so their plan is read to compare the words.
+ */
+async function findEarlierNarration(
+  db: DataSource,
+  ws: WorkspaceService,
+  projectId: string,
+  key: ReturnType<typeof narrationKey>,
+  voice: VoiceSettings,
+): Promise<string | null> {
+  const rows = await db.getRepository(ProcessingStageEntity).find({ where: { projectId, name: 'studio_narrate', status: 'succeeded' }, order: { startedAt: 'ASC' } });
+  const wanted = JSON.stringify(key);
+  const seen = new Set<string>();
+  // Oldest first, so a re-render keeps the voice of the original version.
+  for (const row of rows) {
+    if (!row.inputHash || seen.has(row.inputHash)) continue;
+    seen.add(row.inputHash);
+    const inputs = (row.inputs ?? {}) as Record<string, unknown>;
+    if (inputs.voice !== voice.voice || inputs.rate !== voice.rate || inputs.narration !== voice.narration || inputs.speechEngine !== voice.speechEngine) continue;
+    if (voice.narration === 'recording') continue;
+    let earlierKey: unknown = inputs.speech ?? null;
+    if (!earlierKey && typeof inputs.plan === 'string' && /^[a-f0-9]{8,64}$/.test(inputs.plan)) {
+      const planFile = path.join(ws.stageDir(projectId, 'studio_plan', inputs.plan), 'studio-plan.json');
+      if (!existsSync(planFile)) continue;
+      try {
+        earlierKey = narrationKey(StudioPlanSchema.parse(JSON.parse(await readFile(planFile, 'utf8'))), String(voice.narration));
+      } catch {
+        continue;
+      }
+    }
+    if (JSON.stringify(earlierKey) !== wanted) continue;
+    const dir = ws.stageDir(projectId, 'studio_narrate', row.inputHash);
+    const marker = path.join(dir, 'stage.json');
+    if (!existsSync(marker)) continue;
+    try {
+      const saved = JSON.parse(await readFile(marker, 'utf8')) as { outputs?: Record<string, unknown> };
+      const audio = saved.outputs?.audioFile;
+      if (saved.outputs && (audio === null || (typeof audio === 'string' && existsSync(path.join(dir, audio))))) return dir;
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
+/** Copies a finished narration into a new stage folder. The earlier folder is never changed. */
+async function copyNarration(from: string, to: string): Promise<Record<string, unknown>> {
+  const saved = JSON.parse(await readFile(path.join(from, 'stage.json'), 'utf8')) as { outputs: Record<string, unknown> };
+  await mkdir(to, { recursive: true });
+  const copyTree = async (src: string, dst: string) => {
+    for (const entry of await readdir(src, { withFileTypes: true })) {
+      if (entry.name === 'stage.json') continue;
+      const a = path.join(src, entry.name);
+      const b = path.join(dst, entry.name);
+      if (entry.isDirectory()) {
+        await mkdir(b, { recursive: true });
+        await copyTree(a, b);
+      } else if (entry.isFile()) {
+        await copyFile(a, b);
+      }
+    }
+  };
+  await copyTree(from, to);
+  return { ...saved.outputs, reused: true };
 }

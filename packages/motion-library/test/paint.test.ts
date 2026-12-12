@@ -61,7 +61,8 @@ describe('SVG paint', () => {
     expect(html).not.toMatch(/fill="(?:radial|linear)/);
     expect(html).not.toContain('gradient(');
     expect(html).toMatch(/<circle[^>]+fill="url\(#vf-obj-[A-Za-z0-9_-]+\)"/);
-    // Ring and highlight tones derive from the first stop.
-    expect(html).toContain(`stroke="${shade('#38bdf8', -40)}"`);
+    // Night-side and highlight tones derive from the first stop. The default planet has no ring.
+    expect(html).toContain(`fill="${shade('#38bdf8', -40)}"`);
+    expect(html).toContain(`stroke="${shade('#38bdf8', 48)}"`);
   });
 });

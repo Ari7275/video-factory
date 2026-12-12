@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import {
   DEFAULT_GENERATION_SETTINGS,
@@ -313,11 +313,12 @@ const SAVED: Record<string, string> = { gravity: '90e648d5-a889-4a11-80d6-30a9ed
 function savedTimeline(id: string): Timeline | null {
   const dir = path.join(PROJECTS, id, 'stages', 'studio_compose');
   if (!existsSync(dir)) return null;
-  for (const sub of readdirSync(dir).sort()) {
-    const file = path.join(dir, sub, 'timeline.json');
-    if (existsSync(file)) return TimelineSchema.parse(JSON.parse(readFileSync(file, 'utf8')));
-  }
-  return null;
+  // The original production compose is the oldest one; later re-renders store already-corrected timelines.
+  const files = readdirSync(dir)
+    .map((sub) => path.join(dir, sub, 'timeline.json'))
+    .filter((file) => existsSync(file) && !existsSync(path.join(path.dirname(file), 'preflight.json')))
+    .sort((a, b) => statSync(a).mtimeMs - statSync(b).mtimeMs);
+  return files[0] ? TimelineSchema.parse(JSON.parse(readFileSync(files[0], 'utf8'))) : null;
 }
 
 describe('saved studio timelines', () => {

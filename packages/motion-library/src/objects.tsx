@@ -95,9 +95,11 @@ export function ProceduralObject({ name, paint, fallback, detail }: { name: stri
     return (
       <svg viewBox="0 0 100 100" width="100%" height="100%">
         {defs}
-        <circle cx="50" cy="50" r="34" fill={fill} />
-        <ellipse cx="50" cy="50" rx="46" ry="12" fill="none" stroke={ink} strokeWidth="3" transform="rotate(-18 50 50)" />
-        <path d="M28 36 Q50 28 70 40" fill="none" stroke={hi} strokeWidth="4" opacity="0.7" />
+        {/* A plain globe: lit from the upper left, darker on the night side, thin atmosphere rim. No ring by default. */}
+        <circle cx="50" cy="50" r="44" fill={fill} />
+        <path d="M50 6 A44 44 0 0 1 50 94 A30 44 0 0 0 50 6 Z" fill={ink} opacity="0.35" />
+        <ellipse cx="36" cy="34" rx="14" ry="9" fill={hi} opacity="0.35" transform="rotate(-30 36 34)" />
+        <circle cx="50" cy="50" r="44.5" fill="none" stroke={hi} strokeWidth="1.6" opacity="0.55" />
       </svg>
     );
   }
