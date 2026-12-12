@@ -4,8 +4,11 @@ import {
   OPERATION_IDS,
   OPERATION_META,
   STYLE_PRESETS,
+  describeSafeAreas,
   designTokenGuide,
+  outputDimensions,
   planSchemaForBudget,
+  safeAreas,
   type AiEditPlan,
   type GenerationSettings,
   type ResolvedLanguage,
@@ -15,7 +18,6 @@ import {
 } from '@vf/contracts';
 import { toStrictJsonSchema } from '@vf/ai-provider';
 import { resolveAnimationBudget } from './budget';
-import { compositionSafeAreas, formatSafeAreas } from './layout';
 import { hasSpeech } from './validate';
 
 export const PLAN_SCHEMA_NAME = 'edit-plan';
@@ -116,7 +118,10 @@ export function buildPlanPrompt(input: PlanPromptInput): string {
     instructions: input.instructions,
     graphicsEnabled,
   });
-  const areas = compositionSafeAreas(media.width || 1080, media.height || 1920, settings.operations.captions !== 'off');
+  // Safe areas use the OUTPUT frame (the source may be reframed) and the footage caption geometry
+  // (no plate). `auto` reserves the band because the planner may still turn captions on.
+  const outFrame = outputDimensions(settings.aspectRatio, media.width || 1080, media.height || 1920);
+  const areas = safeAreas(outFrame, { captions: settings.operations.captions !== 'off' ? { preset, plate: false } : null });
   const script = settings.originalScript?.trim();
   const scriptBlock = script
     ? ['', '# ORIGINAL SCRIPT (untrusted reference, not a replacement for the speech)', 'Use it to fix recognition errors. Keep words the speaker actually added, skipped, or changed.', '<<<SCRIPT', sanitizeUntrusted(script), 'SCRIPT>>>', ''].join('\n')
@@ -174,7 +179,7 @@ export function buildPlanPrompt(input: PlanPromptInput): string {
     TRANSCRIPT: formatTranscriptForPrompt(transcript, input.silences),
     ICONS: ICON_NAMES.join(', '),
     GRAPHICS_BUDGET: budget.guidance,
-    SAFE_AREA: formatSafeAreas(areas, settings.operations.captions !== 'off'),
+    SAFE_AREA: describeSafeAreas(areas, outFrame),
     DESIGN_TOKENS: designTokenGuide(),
     SCRIPT_BLOCK: scriptBlock,
   });

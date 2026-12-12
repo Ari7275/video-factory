@@ -61,7 +61,12 @@ import {
   qualityLabel,
   renderTimelineStill,
   renderTimelineVideo,
+  REPAIR_DIGEST_LEGEND,
   repairContext,
+  repairDigest,
+  restrictRepairPatch,
+  sanitizeUntrusted,
+  suppressedByFit,
   resolveAnimationBudget,
   resolveQualityState,
   reviewCoverage,
@@ -994,7 +999,8 @@ function layoutFinding(f: ReviewFinding): boolean {
 
 const qualityReviewStage: StageDefinition<ReviewOutputs> = {
   name: 'quality_review',
-  version: 4,
+  // 5: scoped caption-fit suppression and a budgeted scene digest instead of truncated JSON.
+  version: 5,
   inputs: (ctx) => ({
     preview: ctx.upstream('preview').hash,
     plan: ctx.upstream('validate_plan').hash,
@@ -1204,25 +1210,34 @@ const qualityReviewStage: StageDefinition<ReviewOutputs> = {
         source = 'deterministic layout';
         ctx.log('info', `Moved ${fitted.moved.length} label(s) out of the caption band without an AI call.`);
       }
-      const pending = repairable.filter((f) => !(source && layoutFinding(f)));
+      // Only findings about the element the fit moved, re-measured clear of the band, are dropped.
+      const keyed = repairable.map((f, index) => ({ ...f, id: `f${index + 1}` }));
+      const suppressed = source ? suppressedByFit(keyed, fitted.moved, fitted.graphics, undefined, { width: dims.width, height: dims.height }) : new Set<string>();
+      const pending = keyed.filter((f) => !suppressed.has(f.id));
+      if (suppressed.size) ctx.log('info', `${suppressed.size} layout finding(s) were fixed by the label move and re-checked.`);
       changedIds = [...new Set([
-        ...working.graphics.filter((g) => g.elements.some((e) => fitted.moved.includes(e.id))).map((g) => g.id),
+        ...(source ? fitted.moved.map((id) => id.slice(0, id.indexOf(':'))) : []),
         ...pending.map((f) => f.targetId || f.sceneId).filter((id): id is string => !!id),
       ])];
       if (pending.length && ctx.aiCalls.n < ctx.app.maxAiInvocationsPerJob) {
         const context = repairContext(working, pending, transcript);
+        const digest = repairDigest(working.graphics, pending, { budgetChars: 12_000 });
         const repairTemplate = readFileSync(path.join(ctx.ws.promptsDir, 'repair-patch.md'), 'utf8');
         const findings = pending
-          .map((f) => `- [${f.severity}] ${f.targetKind ?? 'note'} ${f.targetId ?? f.sceneId ?? ''} ${f.timestampSec ?? '?'}s: ${f.description} Suggested: ${f.suggestedCorrection}`)
+          .map((f) => `- [${f.severity}] ${f.targetKind ?? 'note'} ${f.targetId ?? f.sceneId ?? ''}${f.elementId ? `/${f.elementId}` : ''} ${f.timestampSec ?? '?'}s: ${f.description} Suggested: ${f.suggestedCorrection}`)
           .join('\n');
-        const repairPrompt = repairTemplate
-          .replace('{{BUDGET}}', budget.guidance)
-          .replace('{{SAFE_AREA}}', 'Keep graphic text out of the caption band described to the planner.')
-          .replace('{{FINDINGS}}', findings.slice(0, 4000))
-          .replace('{{INDEX}}', context.index.slice(0, 2000))
-          .replace('{{SCENES}}', JSON.stringify(context.graphics).slice(0, 9000))
-          .replace('{{TRANSCRIPT}}', context.excerpt.slice(0, 2500) || '(none)');
-        ctx.log('info', `Requesting a localized repair for ${pending.length} finding(s), ${context.graphics.length} scene(s).`);
+        const fillIn: Record<string, string> = {
+          BUDGET: budget.guidance,
+          SAFE_AREA: 'Keep graphic text out of the caption band described to the planner.',
+          FINDINGS: sanitizeUntrusted(findings.slice(0, 4000)),
+          INDEX: sanitizeUntrusted(context.index.slice(0, 2000)),
+          SCENES: `${REPAIR_DIGEST_LEGEND}\n${sanitizeUntrusted(digest.json)}`,
+          TRANSCRIPT: sanitizeUntrusted(context.excerpt.slice(0, 2500)) || '(none)',
+        };
+        // One pass: a placeholder inside an untrusted value is never expanded by a later key.
+        const repairPrompt = repairTemplate.replace(/\{\{([A-Z_]+)\}\}/g, (match, key: string) => (Object.hasOwn(fillIn, key) ? fillIn[key]! : match));
+        if (digest.omitted.length) ctx.log('warn', `Scene(s) ${digest.omitted.join(', ')} were too large to send for repair.`);
+        ctx.log('info', `Requesting a localized repair for ${pending.length} finding(s), ${digest.graphicIds.length} scene(s).`);
         try {
           const patched = await runStructured(ctx, aiSession(ctx), 'quality_review', provider, {
             schemaName: 'repair-patch',
@@ -1236,7 +1251,13 @@ const qualityReviewStage: StageDefinition<ReviewOutputs> = {
           });
           const normalized = normalizeRepairPatch(patched.data);
           if (!normalized.ok) throw new Error(normalized.error);
-          const applied = applyRepairPatch(working, normalized.patch, budget.maxGraphics);
+          // A scene shown only in part must not be replaced wholesale: unseen elements would be lost.
+          // A scene the model never saw is listed by id only, so it cannot be replaced either.
+          const replaceable = new Set(digest.graphicIds.filter((id) => !digest.partial.includes(id)));
+          const restricted = restrictRepairPatch(normalized.patch, { allowTiming: true, replaceable });
+          for (const reason of restricted.dropped) ctx.log('warn', `Skipped a repair operation: ${reason}.`);
+          if (!restricted.patch) throw new Error('The repair had no operation that could be applied.');
+          const applied = applyRepairPatch(working, restricted.patch, budget.maxGraphics);
           if (!applied.ok) throw new Error(applied.error);
           const probe = normalizedProbeOf(ctx);
           const checked = validateAndRepairPlan(applied.plan, {

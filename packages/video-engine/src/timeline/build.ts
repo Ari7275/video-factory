@@ -2,6 +2,7 @@ import {
   INTENSITY_FACTORS,
   STYLE_PRESETS,
   captionDensityFor,
+  frameClass,
   outputDimensions,
   type AiEditPlan,
   type AiOverlay,
@@ -24,7 +25,7 @@ const MAX_SCENE_SEC: Partial<Record<AiOverlay['type'], number>> = { keyword: 2.2
 
 /** Stage 8: turns validated overlays into stable, fully-specified declarative motion assets. */
 export function resolveMotionSpecs(plan: AiEditPlan, output: { width: number; height: number }): MotionSpec[] {
-  const tall = output.height > output.width * 1.2;
+  const tall = frameClass(output) === 'portrait';
   return plan.overlays.map((o, k) => ({
     ...o,
     id: `${o.type}-${k + 1}`,
@@ -121,7 +122,8 @@ export function buildTimeline(input: BuildTimelineInput): BuiltTimeline {
 
   // Words are always mapped so an SRT sidecar can be exported; burned-in pages require the captions operation.
   const timedWords = mapWordsToOutput(transcript, cuts, new Set(plan.highlightWords));
-  const pages = ops.captions ? buildCaptionPages(timedWords, preset, fps, totalFrames, captionDensityFor(dims.width, dims.height)) : [];
+  // Footage captions have no plate (the picture is underneath); pages are measured on the output frame.
+  const pages = ops.captions ? buildCaptionPages(timedWords, preset, fps, totalFrames, captionDensityFor(dims.width, dims.height), dims, false) : [];
   const rtl = plan.language === 'he';
 
   const timeline: Timeline = {

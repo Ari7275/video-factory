@@ -1,6 +1,8 @@
 import {
+  STYLE_PRESETS,
   TimelineSchema,
   outputDimensions,
+  paginateCaptions,
   type GenerationSettings,
   type Graphic,
   type MotionSceneType,
@@ -71,7 +73,17 @@ export function compileStudioTimeline(input: {
     });
     wordIndex += 1;
   }
-  const pages = captionPages(words, FPS);
+  // Burned-in captions need the plan's captions operation AND the user's switch not set to Off.
+  // Pages use the same measured pager as footage (preset-aware, at most two lines) on a plate,
+  // and never cross a scene boundary. The SRT sidecar is still written from the words below.
+  const captionsOn = operations.has('captions') && input.settings.operations.captions !== 'off';
+  const pages = captionsOn
+    ? paginateCaptions(words, { width, height }, STYLE_PRESETS[input.settings.style], true, {
+        fps: FPS,
+        totalFrames: durationInFrames,
+        breaks: windows.slice(1).map((window) => window.startSec),
+      })
+    : [];
   const audience = input.audience?.trim() || null;
   const timeline = TimelineSchema.parse({
     version: 2,
@@ -121,7 +133,7 @@ export function compileStudioTimeline(input: {
     soundEffects: input.plan.soundEffects
       .filter((effect) => effect.at >= 0 && effect.at < durationSec)
       .map((effect) => ({ frame: Math.min(durationInFrames - 1, Math.round(effect.at * FPS)), kind: effect.kind })),
-    captions: { enabled: operations.has('captions') && pages.length > 0, pages },
+    captions: { enabled: captionsOn && pages.length > 0, pages },
     showProgressBar: operations.has('animations'),
   });
   return {
@@ -175,37 +187,6 @@ function timeWords(text: string, start: number, end: number): { text: string; st
     cursor += duration;
     return timed;
   });
-}
-
-function captionPages(words: TimedWord[], fps: number) {
-  const pages: Timeline['captions']['pages'] = [];
-  let bucket: TimedWord[] = [];
-  let chars = 0;
-  const flush = () => {
-    if (!bucket.length) return;
-    const from = bucket[0]!.start;
-    const to = bucket[bucket.length - 1]!.end;
-    pages.push({
-      fromFrame: Math.round(from * fps),
-      toFrame: Math.max(Math.round(from * fps) + 1, Math.round(to * fps)),
-      tokens: bucket.map((word) => ({
-        text: word.text,
-        fromFrame: Math.round(word.start * fps),
-        toFrame: Math.max(Math.round(word.start * fps) + 1, Math.round(word.end * fps)),
-        highlight: false,
-      })),
-    });
-    bucket = [];
-    chars = 0;
-  };
-  for (const word of words) {
-    const sentenceEnd = /[.!?׃]$/.test(bucket[bucket.length - 1]?.text ?? '');
-    if (bucket.length && (chars + word.text.length > 42 || bucket.length >= 8 || sentenceEnd)) flush();
-    bucket.push(word);
-    chars += word.text.length + 1;
-  }
-  flush();
-  return pages;
 }
 
 function round(value: number) {

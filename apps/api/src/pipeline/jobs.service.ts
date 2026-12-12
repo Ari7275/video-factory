@@ -32,6 +32,7 @@ import { WorkspaceService } from '../common/workspace.service';
 import { SettingsService } from '../settings/settings.service';
 import { UsageService } from '../usage/usage.service';
 import { STAGE_DEFINITIONS } from './stages';
+import { initialCallCount } from './ai-session';
 import { runStudioJob } from './studio-run';
 import type { StageContext, StageResult } from './types';
 
@@ -412,6 +413,9 @@ export class JobsService implements OnApplicationBootstrap, OnApplicationShutdow
     await this.emitJob(jobId);
 
     const rows = await this.ensureStageRows(job);
+    // Attempts are recorded per job, so a retry keeps spending the same budget.
+    const callsSoFar = await initialCallCount(this.usage, job.id);
+    if (callsSoFar) await this.log(job, null, 'info', `This job already made ${callsSoFar} AI call${callsSoFar === 1 ? '' : 's'}. They count toward its budget.`);
     const weights = new Map(rows.map((r) => [r.name, STAGE_META.get(r.name)!.weight]));
     const totalWeight = [...weights.values()].reduce((a, b) => a + b, 0);
     const results = new Map<StageName, StageResult>();
@@ -432,7 +436,7 @@ export class JobsService implements OnApplicationBootstrap, OnApplicationShutdow
           settings: this.settings,
           apiOrigin: this.apiOrigin,
           usage: this.usage,
-          aiCalls: { n: 0 },
+          aiCalls: { n: callsSoFar },
           log: (stage, level, message) => this.log(job, stage, level, message),
           saveStage: async (row) => {
             await this.stages.save(row);
@@ -465,7 +469,7 @@ export class JobsService implements OnApplicationBootstrap, OnApplicationShutdow
         ws: this.ws,
         settingsService: this.settings,
         apiOrigin: this.apiOrigin,
-        aiCalls: { n: 0 },
+        aiCalls: { n: callsSoFar },
         usage: this.usage,
         log: (level, message) => void this.log(job, current?.name ?? null, level, message),
         progress: (f) => {

@@ -12,6 +12,7 @@ import {
   StudioBriefSchema,
   StudioPlanSchema,
   StudioTimingsSchema,
+  type StudioReviewMode,
   type StudioAsset,
   type StudioBrief,
   type StudioPlan,
@@ -24,6 +25,7 @@ import { notFound } from '../common/errors';
 import { sha256File } from '../common/hash';
 import { WorkspaceService } from '../common/workspace.service';
 import { JobsService } from '../pipeline/jobs.service';
+import { STUDIO_RERENDER_FILE } from '../pipeline/studio-run';
 import { SettingsService } from '../settings/settings.service';
 
 const ACTIVE = ['queued', 'running'];
@@ -126,7 +128,10 @@ export class StudioService {
     return { plan, timings };
   }
 
-  /** Saves edited scene text as a new version and renders it again. No model is called. */
+  /**
+   * Saves edited scene text as a new version and renders it again. Planning does not call a model.
+   * The picture review still may, unless it is off; use `rerender` for a render with no AI at all.
+   */
   async savePlan(versionId: string, planInput: unknown) {
     const base = await this.version(versionId);
     const project = await this.project(base.projectId);
@@ -136,6 +141,31 @@ export class StudioService {
     const dir = this.ws.versionDir(project.id, child.id);
     await mkdir(dir, { recursive: true });
     await writeFile(path.join(dir, 'studio-plan.override.json'), JSON.stringify(plan, null, 2));
+    const job = await this.jobs.enqueue(project.id, child.id, 'studio');
+    return this.jobs.dto(job.id);
+  }
+
+  /**
+   * Renders a finished version again as a new version, from its saved storyboard or an edited one.
+   * No model is called: the plan is reused, and the review is either skipped or done by geometry checks.
+   */
+  async rerender(versionId: string, review: Exclude<StudioReviewMode, 'ai'>, planInput?: unknown) {
+    const base = await this.version(versionId);
+    const project = await this.project(base.projectId);
+    await this.assertIdle(project.id);
+    let plan: StudioPlan;
+    if (planInput !== undefined && planInput !== null) {
+      plan = StudioPlanSchema.parse(planInput);
+    } else {
+      const rel = base.artifacts?.['studio-plan.json'];
+      if (!rel) throw new BadRequestException('This version has no saved storyboard to render again.');
+      plan = StudioPlanSchema.parse(JSON.parse(await readFile(this.ws.abs(rel), 'utf8')));
+    }
+    const child = await this.createVersion(project, base.id, review === 'none' ? 'Re-render' : 'Re-render, checked');
+    const dir = this.ws.versionDir(project.id, child.id);
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, 'studio-plan.override.json'), JSON.stringify(plan, null, 2));
+    await writeFile(path.join(dir, STUDIO_RERENDER_FILE), JSON.stringify({ review, from: base.id }, null, 2));
     const job = await this.jobs.enqueue(project.id, child.id, 'studio');
     return this.jobs.dto(job.id);
   }

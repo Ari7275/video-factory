@@ -60,6 +60,32 @@ export class UsageService {
     );
   }
 
+  /**
+   * Real attempts already recorded for a job. A retried job continues from this count instead of
+   * starting a fresh budget.
+   */
+  async callsForJob(jobId: string): Promise<number> {
+    return this.repo.count({ where: { jobId } });
+  }
+
+  /** Reported input tokens a job has spent across all its attempts. Unreported counts are not guessed. */
+  async inputTokensForJob(jobId: string): Promise<number> {
+    const rows = await this.repo.find({ where: { jobId }, select: { inputTokens: true } });
+    return rows.reduce((sum, row) => sum + (row.inputTokens ?? 0), 0);
+  }
+
+  /** Refuses another call once a job has spent its input-token ceiling. */
+  async guardJobTokens(jobId: string, limit: number): Promise<void> {
+    if (!jobId || !(limit > 0)) return;
+    const used = await this.inputTokensForJob(jobId);
+    if (used < limit) return;
+    throw new AiProviderError(
+      'BUDGET_EXCEEDED',
+      `This job already used ${used} input tokens, above its limit of ${limit}.`,
+      'No further AI call was made. Start a new version, or re-render without AI.',
+    );
+  }
+
   /** Refuses the call when a known remaining window is under the configured pause. Unknown quota does not block. */
   async guardQuota(): Promise<void> {
     const app = await this.settings.get();

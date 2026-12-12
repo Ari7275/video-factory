@@ -6,6 +6,7 @@ import {
   compileIncomingGraphic,
   designTokenGuide,
   intelligenceBudget,
+  parseCastWire,
   type GenerationSettings,
   type IntelligenceProfile,
   type OperationId,
@@ -37,7 +38,23 @@ export interface StudioPlanRequest {
   onLog?: (level: 'info' | 'warn' | 'debug', message: string) => void;
 }
 
-const ILLUSTRATED = new Set(['rect', 'ellipse', 'line', 'arrow', 'path', 'chart', 'particles', 'object', 'ring', 'icon']);
+const ILLUSTRATED = new Set(['rect', 'ellipse', 'line', 'arrow', 'path', 'chart', 'particles', 'object', 'ring', 'icon', 'character']);
+
+/**
+ * A provider plan that cannot be used. `retryable` is false when asking the same provider again with the
+ * same request cannot change the outcome, so the job should not spend another call on it.
+ */
+export class StudioPlanIngestError extends Error {
+  constructor(
+    readonly code: 'STUDIO_PLAN_EMPTY' | 'STUDIO_PLAN_NOT_ILLUSTRATED',
+    message: string,
+    readonly hint: string,
+    readonly retryable: boolean,
+  ) {
+    super(message);
+    this.name = 'StudioPlanIngestError';
+  }
+}
 
 export function studioPlanJsonSchema(): Record<string, unknown> {
   return toStrictJsonSchema(StudioProviderPlanSchema);
@@ -74,25 +91,40 @@ export function buildStudioPlanPrompt(input: StudioPlanRequest): string {
     .replaceAll('{{SOURCE}}', source.text);
 }
 
-export function ingestStudioProviderPlan(raw: StudioProviderPlan, input: { music: boolean }): StudioPlan {
+export interface StudioIngestOptions {
+  music: boolean;
+  /** The brief's narration. With `none` a scene is a picture with no words, and empty spokenText is expected. */
+  narration?: 'none' | 'system' | 'recording';
+}
+
+export function ingestStudioProviderPlan(raw: StudioProviderPlan, input: StudioIngestOptions): StudioPlan {
   const parsed = StudioProviderPlanSchema.parse(raw);
+  const silent = input.narration === 'none';
   let cursor = 0;
   const scenes = [];
   const graphics = [];
-  for (const scene of parsed.scenes) {
+  let wireGraphics = 0;
+  const usedIds = new Set<string>();
+  for (const [index, scene] of parsed.scenes.entries()) {
     const spoken = scene.spokenText.replace(/\s+/g, ' ').trim();
-    const title = scene.title.replace(/\s+/g, ' ').trim().slice(0, 120);
-    if (!spoken || !title) continue;
-    const duration = Math.min(40, Math.max(2.5, scene.durationSec || 6));
+    const label = scene.graphic?.label?.replace(/\s+/g, ' ').trim() ?? '';
+    // A scene is a picture with or without words. Empty speech is a silent scene (the narration stage writes
+    // a gap of the scene's length), never a reason to drop a valid picture.
+    const title = (scene.title.replace(/\s+/g, ' ').trim() || label || spoken.split(/(?<=[.!?。])\s/)[0] || '').slice(0, 120).trim();
+    if (!spoken && !title && !scene.graphic) continue;
+    const duration = Math.min(40, Math.max(2.5, Number.isFinite(scene.durationSec) && scene.durationSec > 0 ? scene.durationSec : 6));
     const start = cursor;
     const end = cursor + duration;
-    cursor = end;
-    const id = scene.id.slice(0, 32);
+    let id = scene.id.slice(0, 32);
+    if (usedIds.has(id)) id = `${id.slice(0, 28)}-${index}`;
+    usedIds.add(id);
+    let graphicKept = false;
     if (scene.graphic) {
+      wireGraphics += 1;
       const compiled = compileIncomingGraphic({
         ...scene.graphic,
         id,
-        label: (scene.graphic.label || title).slice(0, 80),
+        label: (scene.graphic.label || title || id).slice(0, 80),
         start,
         end,
         enabled: scene.graphic.enabled !== false,
@@ -101,11 +133,15 @@ export function ingestStudioProviderPlan(raw: StudioProviderPlan, input: { music
       const graphic = GraphicSchema.safeParse(compiled);
       if (graphic.success && graphic.data.elements.some((element) => ILLUSTRATED.has(element.type))) {
         graphics.push(graphic.data);
+        graphicKept = true;
       }
     }
+    // A scene with no words and no picture has nothing to show.
+    if (!spoken && !graphicKept && !(silent && title)) continue;
+    cursor = end;
     scenes.push({
       id,
-      title,
+      title: title || id,
       spokenText: spoken.slice(0, 3200),
       purpose: (scene.purpose || 'Explain the source').slice(0, 200),
       visual: 'diagram' as const,
@@ -118,18 +154,37 @@ export function ingestStudioProviderPlan(raw: StudioProviderPlan, input: { music
       startWord: null,
     });
   }
-  if (scenes.length < 1) throw new Error('The planner returned no speakable scenes.');
+  if (scenes.length < 1) {
+    throw new StudioPlanIngestError(
+      'STUDIO_PLAN_EMPTY',
+      'The planner returned no usable scenes.',
+      'Try the video again. A failed attempt still counts toward the budget.',
+      true,
+    );
+  }
   if (graphics.length < 2) {
-    throw new Error('The planner did not return illustrated scenes. A title card is not a diagram.');
+    // When the planner did send pictures and they could not be compiled, asking again with the same request
+    // reproduces the same contract mismatch; only an empty answer is worth another call.
+    const deterministic = wireGraphics >= 2;
+    throw new StudioPlanIngestError(
+      'STUDIO_PLAN_NOT_ILLUSTRATED',
+      deterministic
+        ? `The planner's pictures could not be drawn (${graphics.length} of ${wireGraphics} usable). A title card is not a diagram.`
+        : 'The planner did not return illustrated scenes. A title card is not a diagram.',
+      deterministic ? 'Simplify the creative instructions or switch to offline planning, then make the video again.' : 'Try the video again. A failed attempt still counts toward the budget.',
+      !deterministic,
+    );
   }
   const spoken = scenes.map((scene) => scene.spokenText).join(' ');
+  const languageSample = spoken.trim() || scenes.map((scene) => scene.title).join(' ');
   const operations: OperationId[] = ['animations', 'illustrations', 'transitions', 'captions'];
   if (parsed.music && input.music) operations.push('music');
   if (parsed.soundEffects.length) operations.push('soundEffects');
+  const cast = parseCastWire(parsed.cast ?? []);
   return StudioPlanSchema.parse({
     version: 1,
     title: parsed.title.replace(/\s+/g, ' ').trim().slice(0, 160) || scenes[0]!.title,
-    language: detectLanguage(spoken),
+    language: detectLanguage(languageSample),
     interpretation: parsed.interpretation.replace(/\s+/g, ' ').trim().slice(0, 2000),
     direction: parsed.direction.replace(/\s+/g, ' ').trim().slice(0, 2000),
     operations,
@@ -139,6 +194,7 @@ export function ingestStudioProviderPlan(raw: StudioProviderPlan, input: { music
       .filter((effect) => effect.at >= 0 && effect.at < cursor)
       .slice(0, 12)
       .map((effect) => ({ at: effect.at, kind: effect.kind })),
+    ...(cast.length ? { cast } : {}),
   });
 }
 
@@ -156,7 +212,7 @@ export async function planStudioWithProvider(provider: AiProvider, input: Studio
     onAttempt: input.onAttempt,
     onLog: input.onLog,
   });
-  return { plan: ingestStudioProviderPlan(result.data, { music: input.music }), prompt };
+  return { plan: ingestStudioProviderPlan(result.data, { music: input.music, narration: input.narration }), prompt };
 }
 
 function formatSource(sections: StudioSection[]): { text: string; truncated: boolean } {

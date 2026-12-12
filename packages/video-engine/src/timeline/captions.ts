@@ -1,4 +1,4 @@
-import type { CaptionPage, CutSegment, StylePreset, TranscriptData } from '@vf/contracts';
+import { paginateCaptions, type CaptionPage, type CutSegment, type FrameSpec, type StylePreset, type TranscriptData } from '@vf/contracts';
 import { mapSourceTime, overlapsCuts } from './cuts';
 
 export interface TimedWord {
@@ -41,83 +41,29 @@ export function mapWordsToOutput(transcript: TranscriptData, cuts: CutSegment[],
 
 const STRIP_PUNCT = /[.,;:،؛]+$/u;
 const SENTENCE_END = /[.!?…]["'”״)]*$/u;
-const CLAUSE_END = /[,;:،؛]$/u;
 
+/** @deprecated use captionTokenText from contracts; kept for older callers. */
 export function captionText(text: string, uppercase: boolean): string {
   const t = text.replace(STRIP_PUNCT, '');
   return uppercase ? t.toLocaleUpperCase() : t;
 }
 
+/**
+ * Footage caption pages. Delegates to the authoritative contracts pager, which breaks at sentences,
+ * pauses and the preset's page size, and measures every page with the real caption font so it never
+ * needs more than two lines on the output frame. `frame` defaults to 1080x1920 for older callers.
+ */
 export function buildCaptionPages(
   words: TimedWord[],
   preset: StylePreset,
   fps: number,
   totalFrames: number,
   density = 1,
+  frame: FrameSpec = { width: 1080, height: 1920 },
+  plate = false,
 ): CaptionPage[] {
-  const softWords = Math.max(2, Math.round(preset.caption.maxWordsPerPage * density));
-  const hardWords = Math.max(softWords + 3, Math.round(softWords * 1.8));
-  const softChars = Math.round(preset.caption.maxCharsPerPage * density);
-  const hardChars = Math.round(softChars * 1.7);
-  const groups: TimedWord[][] = [];
-  let cur: TimedWord[] = [];
-  let chars = 0;
-  const flush = () => {
-    if (!cur.length) return;
-    groups.push(cur);
-    cur = [];
-    chars = 0;
-  };
-  for (const w of words) {
-    const len = w.text.length + (cur.length ? 1 : 0);
-    if (cur.length) {
-      const last = cur[cur.length - 1];
-      const gap = w.start - last.end;
-      const hard = cur.length >= hardWords || chars + len > hardChars;
-      const sentence = SENTENCE_END.test(last.text);
-      const pause = gap > 0.45;
-      const clause = CLAUSE_END.test(last.text) && (cur.length >= softWords || chars >= softChars);
-      if (hard || sentence || pause || clause) flush();
-    }
-    cur.push(w);
-    chars += w.text.length + (cur.length > 1 ? 1 : 0);
-    if (SENTENCE_END.test(w.text)) flush();
-  }
-  flush();
-
-  const pages: CaptionPage[] = groups.map((g) => {
-    const known = g.map((w) => w.confidence).filter((c): c is number => c !== null);
-    const reliable = g.filter((w) => w.reliable).length / g.length >= 0.6;
-    const phrase = !reliable || !known.length || known.reduce((a, b) => a + b, 0) / known.length < 0.55;
-    const fromFrame = Math.round(g[0].start * fps);
-    const toFrame = Math.round(g[g.length - 1].end * fps);
-    return {
-      fromFrame,
-      toFrame,
-      tokens: g.map((w) => ({
-        text: captionText(w.text, false),
-        fromFrame: phrase ? fromFrame : Math.round(w.start * fps),
-        toFrame: phrase ? Math.max(toFrame, fromFrame + 1) : Math.max(Math.round(w.end * fps), Math.round(w.start * fps) + 1),
-        highlight: phrase ? false : w.highlight,
-      })),
-    };
-  });
-  // Close small gaps between pages to avoid flicker, and keep pages strictly ordered.
-  for (let k = 0; k < pages.length; k++) {
-    const p = pages[k];
-    const next = pages[k + 1];
-    if (next) {
-      if (next.fromFrame <= p.fromFrame) next.fromFrame = p.fromFrame + 1;
-      const gap = next.fromFrame - p.toFrame;
-      p.toFrame = gap < fps * 0.6 ? next.fromFrame : p.toFrame + Math.round(fps * 0.25);
-      p.toFrame = Math.min(p.toFrame, next.fromFrame);
-    } else {
-      p.toFrame = Math.min(totalFrames, p.toFrame + Math.round(fps * 0.4));
-    }
-    p.toFrame = Math.max(p.toFrame, p.fromFrame + 1);
-    for (const t of p.tokens) t.toFrame = Math.min(t.toFrame, p.toFrame);
-  }
-  return pages.filter((p) => p.fromFrame < totalFrames);
+  // Words without a recognizer score show as phrases, as before Phase 7.
+  return paginateCaptions(words, frame, preset, plate, { fps, totalFrames, density, unknownConfidence: 'phrase' });
 }
 
 function srtTime(sec: number): string {

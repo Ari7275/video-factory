@@ -19,6 +19,21 @@ export interface GeometryIssue {
   actual: string;
 }
 
+// Mirrors the renderer's accepted paint (motion-library `parsePaint`). Anything else falls back to a default color.
+const PAINT = [
+  /^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i,
+  /^(?:rgba?|hsla?)\(\s*-?[\d.]+%?\s*(?:,\s*-?[\d.]+%?\s*){2,3}\)$/i,
+  /^[a-z]{3,20}$/i,
+  /^linear\(\s*-?\d{1,4}(?:\.\d+)?\s*,\s*#[0-9a-f]{6}(?:\s*,\s*#[0-9a-f]{6}){1,2}\s*\)$/i,
+  /^radial\(\s*#[0-9a-f]{6}(?:\s*,\s*#[0-9a-f]{6}){1,2}\s*\)$/i,
+];
+
+function paintValid(value: string | null | undefined): boolean {
+  if (!value) return true;
+  const v = value.trim();
+  return PAINT.some((re) => re.test(v));
+}
+
 function timesOf(elements: GraphicElement[]): number[] {
   const times = new Set([0, 0.5, 1]);
   for (const el of elements) {
@@ -46,6 +61,12 @@ export function diagnoseGraphic(graphic: Graphic, frame: { width: number; height
     seen.add(key);
     issues.push(issue);
   };
+  for (const el of graphic.elements) {
+    const bad = ([['fill', el.fill], ['stroke', el.stroke]] as const).filter(([, value]) => !paintValid(value));
+    if (bad.length) {
+      push({ sceneId: graphic.id, elementId: el.id, t: null, severity: 'warning', code: 'PAINT_INVALID', expected: '#rrggbb, linear(deg,#a,#b) or radial(#a,#b)', actual: `${bad.map(([field, value]) => `${field} "${String(value).slice(0, 48)}"`).join(', ')} drawn with a default color` });
+    }
+  }
   let previous = new Map<string, { x: number; y: number }>();
   for (const t of timesOf(graphic.elements)) {
     const resolved = resolveElements(graphic.elements, t, width, height);

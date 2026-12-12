@@ -4,8 +4,10 @@ import { copyFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promis
 import path from 'node:path';
 import type { DataSource } from 'typeorm';
 import {
+  DeterministicIssueSchema,
   StudioAssetSchema,
   StudioBriefSchema,
+  StudioReviewModeSchema,
   StudioPlanSchema,
   StudioSectionsDocumentSchema,
   StudioSectionSchema,
@@ -19,8 +21,10 @@ import {
   type StudioPlan,
   type StudioSection,
   type StudioTimings,
+  type DeterministicIssue,
+  type StudioReviewMode,
 } from '@vf/contracts';
-import { AiProviderError, type AttemptObservation } from '@vf/ai-provider';
+import { AiProviderError, type AiProvider, type AttemptObservation } from '@vf/ai-provider';
 import {
   concatAudio,
   convertToWav,
@@ -46,7 +50,7 @@ import {
 } from '@vf/media-processing';
 import { isModelPresent, modelPath, transcribeWithWhisper } from '@vf/transcription';
 import { alignScriptToSpeech, compileStudioTimeline, getBundle, motionLibraryHash, planStudioLocal, planStudioWithProvider, renderTimelineVideo } from '@vf/video-engine';
-import { claimAiCall } from './ai-session';
+import { claimAiCall, guardJobTokens } from './ai-session';
 import { reviewStudioPicture } from './studio-review';
 import type { UsageService } from '../usage/usage.service';
 import { ProjectEntity, RenderJobEntity, VideoVersionEntity, type ProcessingStageEntity } from '../entities';
@@ -163,10 +167,12 @@ export async function runStudioJob(args: StudioRunArgs): Promise<void> {
   const brief = await readBrief(ws, project.id);
   const assets = await readAssets(ws, project.id);
   const overridePath = path.join(ws.versionDir(project.id, version.id), 'studio-plan.override.json');
+  const reviewMode = await readReviewMode(path.join(ws.versionDir(project.id, version.id), STUDIO_RERENDER_FILE));
+  if (reviewMode !== 'ai') await args.log(null, 'info', reviewMode === 'none' ? 'Rendering again without a review. No AI model will be called.' : 'Rendering again with checks on this computer only. No AI model will be called.');
 
   const ingested = await run(
     'studio_ingest',
-    1,
+    STUDIO_STAGE_VERSIONS.ingest,
     {
       brief,
       assets: assets.map((asset) => ({ id: asset.id, sha256: asset.sha256, kind: asset.kind, role: asset.role })),
@@ -185,7 +191,7 @@ export async function runStudioJob(args: StudioRunArgs): Promise<void> {
 
   const planned = await run(
     'studio_plan',
-    2,
+    STUDIO_STAGE_VERSIONS.plan,
     {
       sections: ingested.hash,
       brief,
@@ -204,6 +210,8 @@ export async function runStudioJob(args: StudioRunArgs): Promise<void> {
         provider = 'edited';
         illustrated = plan.graphics.length;
         await args.log('studio_plan', 'info', 'Using your scene edits. No AI model was called.');
+      } else if (reviewMode !== 'ai') {
+        throw new StageError('STUDIO_PLAN_MISSING', 'This re-render has no saved storyboard to use.', 'Re-render from a finished version, or make the video again.', false);
       } else if (brief.planning === 'provider') {
         const appSettings = await settings.get();
         const cap = studioCallCap(brief.intelligence, appSettings.maxAiInvocationsPerJob);
@@ -227,6 +235,7 @@ export async function runStudioJob(args: StudioRunArgs): Promise<void> {
             maxAttempts: 2,
             beforeAttempt: async () => {
               await args.usage.guardQuota();
+              await guardJobTokens(args.usage, job.id);
               args.aiCalls.n = claimAiCall(args.aiCalls.n, cap);
             },
             onAttempt: (obs) => recordCall(args, 'studio_plan', model.id, appSettings, obs),
@@ -277,7 +286,7 @@ export async function runStudioJob(args: StudioRunArgs): Promise<void> {
 
   const narrated = await run(
     'studio_narrate',
-    3,
+    STUDIO_STAGE_VERSIONS.narrate,
     { plan: planned.hash, voice: brief.voice, rate: brief.rate, narration: brief.narration, speechEngine: brief.speechEngine, assets: assets.map((asset) => asset.sha256), whisper: brief.narration === 'system' ? app.whisperModel : null },
     async (dir, note) => narrate({
       dir,
@@ -298,7 +307,7 @@ export async function runStudioJob(args: StudioRunArgs): Promise<void> {
 
   const composed = await run(
     'studio_compose',
-    2,
+    STUDIO_STAGE_VERSIONS.compose,
     {
       plan: planned.hash,
       narration: narrated.hash,
@@ -353,22 +362,41 @@ export async function runStudioJob(args: StudioRunArgs): Promise<void> {
     (outputs) => `Picture is ${outputs.width}×${outputs.height}, ${Number(outputs.durationSec).toFixed(1)}s${Number(outputs.graphics) ? `, ${outputs.graphics} illustrated scenes` : ''}.`,
   );
 
+  const bundleHash = await motionLibraryHash();
   const reviewed = await run(
     'studio_review',
-    1,
-    { compose: composed.hash, plan: planned.hash, intelligence: brief.intelligence, review: app.qualityReview, repair: app.autoRepair, budget: app.maxAiInvocationsPerJob },
+    STUDIO_STAGE_VERSIONS.review,
+    {
+      compose: composed.hash,
+      plan: planned.hash,
+      mode: reviewMode,
+      intelligence: brief.intelligence,
+      review: app.qualityReview,
+      repair: app.autoRepair,
+      budget: app.maxAiInvocationsPerJob,
+      passes: app.maxRepairPasses,
+      shareFrames: app.sharePreviewFrames,
+      model: reviewMode === 'ai' ? app.codexModel : null,
+      effort: reviewMode === 'ai' ? app.codexReasoningEffort : null,
+      prompts: reviewMode === 'ai' ? ['quality-review.md', 'repair-patch.md', 'repair-verify.md'].map((name) => promptHash(ws.promptsDir, name)) : null,
+      // Review stills and the reviewed timeline come from this renderer and compiler.
+      bundle: bundleHash,
+      compile: STUDIO_STAGE_VERSIONS.compose,
+    },
     async (dir) => {
       const plan = StudioPlanSchema.parse(JSON.parse(await readFile(path.join(planned.dir, 'studio-plan.json'), 'utf8')));
       const beats = JSON.parse(await readFile(path.join(narrated.dir, 'beats.json'), 'utf8')) as Beats;
       const timeline = JSON.parse(await readFile(path.join(composed.dir, 'timeline.json'), 'utf8')) as ReturnType<typeof compileStudioTimeline>['timeline'];
-      if (brief.planning !== 'provider') {
+      if (reviewMode === 'ai' && brief.planning !== 'provider') {
         const quality = { state: 'unavailable', label: 'Render completed, review unavailable', summary: 'Offline planning does not ask a model to review the picture.', findings: [], coverage: null, repair: null };
         await writeJson(dir, 'review.json', { quality });
         return { skipped: quality.summary, compliant: false, framesSent: 0, recompiled: false, quality };
       }
-      const serveUrl = await getBundle(ws.cacheDir, (message) => void args.log('studio_review', 'info', message));
-      const model = await settings.aiProvider();
-      const cap = studioCallCap(brief.intelligence, app.maxAiInvocationsPerJob);
+      const ai = reviewMode === 'ai';
+      const serveUrl = ai ? await getBundle(ws.cacheDir, (message) => void args.log('studio_review', 'info', message)) : '';
+      const model = ai ? await settings.aiProvider() : NO_AI_PROVIDER;
+      // Zero-AI modes get no call budget at all, so even a mistake cannot reach a model.
+      const cap = ai ? studioCallCap(brief.intelligence, app.maxAiInvocationsPerJob) : 0;
       const result = await reviewStudioPicture({
         dir,
         plan,
@@ -390,6 +418,8 @@ export async function runStudioJob(args: StudioRunArgs): Promise<void> {
         versionId: version.id,
         jobId: job.id,
         log: (message) => args.log('studio_review', 'info', message),
+        mode: reviewMode,
+        issues: await readPreflightIssues(path.join(composed.dir, 'preflight.json')),
       });
       return {
         skipped: result.quality.state === 'unavailable' ? result.quality.summary : undefined,
@@ -397,6 +427,7 @@ export async function runStudioJob(args: StudioRunArgs): Promise<void> {
         framesSent: result.framesSent,
         recompiled: result.recompiled,
         quality: result.quality,
+        mode: reviewMode,
       };
     },
     (_outputs, dir) => existsSync(path.join(dir, 'review.json')),
@@ -405,8 +436,8 @@ export async function runStudioJob(args: StudioRunArgs): Promise<void> {
 
   await run(
     'studio_render',
-    2,
-    { compose: composed.hash, review: reviewed.hash, bundle: await motionLibraryHash(), resolution: version.settings.finalResolution },
+    STUDIO_STAGE_VERSIONS.render,
+    { compose: composed.hash, review: reviewed.hash, bundle: bundleHash, resolution: version.settings.finalResolution },
     async (dir, note) => {
       const reviewedTimeline = path.join(reviewed.dir, 'timeline.json');
       const timelinePath = reviewed.outputs.recompiled && existsSync(reviewedTimeline) ? reviewedTimeline : path.join(composed.dir, 'timeline.json');
@@ -475,6 +506,58 @@ export async function runStudioJob(args: StudioRunArgs): Promise<void> {
       await args.db.getRepository(ProjectEntity).update(project.id, { thumbnailPath: artifacts['thumbnail.png'], currentVersionId: version.id });
     },
   );
+}
+
+/**
+ * Studio stage versions. Bump one when its behaviour changes so cached outputs are not reused.
+ * plan 3, compose 3, review 2, render 3: Phase 7 (compile changes, risk-driven review with rollback).
+ */
+export const STUDIO_STAGE_VERSIONS = { ingest: 1, plan: 3, narrate: 3, compose: 3, review: 2, render: 3 } as const;
+
+/** Written next to a version's plan override by a zero-AI re-render. */
+export const STUDIO_RERENDER_FILE = 'studio-rerender.json';
+
+/** The review mode a version asked for. Anything unreadable falls back to the normal AI review. */
+export async function readReviewMode(file: string): Promise<StudioReviewMode> {
+  if (!existsSync(file)) return 'ai';
+  try {
+    const parsed = JSON.parse(await readFile(file, 'utf8')) as { review?: unknown };
+    const mode = StudioReviewModeSchema.safeParse(parsed.review);
+    // A file that exists but cannot be read must not turn into AI spending.
+    return mode.success ? mode.data : 'none';
+  } catch {
+    return 'none';
+  }
+}
+
+/** Issues a compose-time preflight saved, if any. Invalid entries are ignored. */
+async function readPreflightIssues(file: string): Promise<DeterministicIssue[]> {
+  if (!existsSync(file)) return [];
+  try {
+    const raw = JSON.parse(await readFile(file, 'utf8')) as unknown;
+    const list = Array.isArray(raw) ? raw : raw && typeof raw === 'object' && Array.isArray((raw as { issues?: unknown }).issues) ? (raw as { issues: unknown[] }).issues : [];
+    return list.flatMap((item) => {
+      const parsed = DeterministicIssueSchema.safeParse(item);
+      return parsed.success ? [parsed.data] : [];
+    }).slice(0, 60);
+  } catch {
+    return [];
+  }
+}
+
+/** Stands in for a model where none may be called. Any call is a bug, so it fails loudly. */
+const NO_AI_PROVIDER: AiProvider = {
+  id: 'none',
+  label: 'No AI model',
+  health: async () => ({ id: 'none', available: false, authenticated: false, authMode: 'none', version: null, detail: 'No AI model is used for this render.' }),
+  generateStructured: async () => {
+    throw new AiProviderError('BUDGET_EXCEEDED', 'This render does not call an AI model.', null);
+  },
+};
+
+function promptHash(dir: string, name: string) {
+  const file = path.join(dir, name);
+  return existsSync(file) ? hashText(readFileSync(file, 'utf8')) : null;
 }
 
 function rowLabel(name: StageName) {

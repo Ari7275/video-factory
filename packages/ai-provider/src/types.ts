@@ -24,6 +24,7 @@ export type AiErrorCode =
   | 'RATE_LIMITED'
   | 'BUDGET_EXCEEDED'
   | 'INVALID_OUTPUT'
+  | 'TOOL_USE_BLOCKED'
   | 'MANUAL_INPUT_REQUIRED'
   | 'PROVIDER_ERROR';
 
@@ -36,6 +37,8 @@ const RETRYABLE: Record<AiErrorCode, boolean> = {
   RATE_LIMITED: false,
   BUDGET_EXCEEDED: false,
   INVALID_OUTPUT: true,
+  // Retrying would repeat the same agent loop and spend another call.
+  TOOL_USE_BLOCKED: false,
   MANUAL_INPUT_REQUIRED: false,
   PROVIDER_ERROR: true,
 };
@@ -67,6 +70,11 @@ export interface StructuredRequest<T> {
   maxAttempts?: number;
   /** Optional local image files (e.g. a frame contact sheet) attached to the prompt. */
   images?: string[];
+  /**
+   * Refuses the call before it starts when the estimated prompt (text plus images) is larger.
+   * A refused call is not an attempt and is not counted.
+   */
+  maxInputTokens?: number;
   /** Called before the provider process starts. Throw to refuse the attempt without recording usage. */
   beforeAttempt?: (attempt: number) => void | Promise<void>;
   /** Called after each real attempt, including failures that already consumed quota. */

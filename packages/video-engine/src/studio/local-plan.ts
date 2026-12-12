@@ -16,6 +16,8 @@ export interface LocalPlanInput {
   music: boolean;
   /** When set, scene lengths follow the recording instead of the target. */
   recordingDurationSec?: number | null;
+  /** False when the user's captions switch is Off. Default true. compileStudioTimeline also honors the switch. */
+  captions?: boolean;
 }
 
 export interface LocalPlanResult {
@@ -126,7 +128,8 @@ export function planStudioLocal(input: LocalPlanInput): LocalPlanResult {
     scenes[index]!.durationSec = duration;
   });
 
-  const operations: OperationId[] = ['animations', 'illustrations', 'transitions', 'color', 'captions'];
+  const operations: OperationId[] = ['animations', 'illustrations', 'transitions', 'color'];
+  if (input.captions !== false) operations.push('captions');
   if (input.music) operations.push('music');
   if (input.mode === 'audio') operations.push('transcription');
 

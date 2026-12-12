@@ -37,7 +37,7 @@ The user's instructions decide which operations happen. Every operation is optio
 
 # Safe area
 {{SAFE_AREA}}
-Graphic text must stay inside the graphic content area whenever captions are on. Do not place labels in the caption band. This applies to the whole animation, including the last keyframe, not only the first frame.
+Coordinates above are fractions of the output frame. Graphic text, labels and important marks must stay inside the graphic content area whenever captions are on, and out of the platform UI margins. Do not place labels in the caption band (it is the worst-case two-line caption, measured with the real caption font). This applies to the whole animation, including the last keyframe, not only the first frame.
 
 # Drawing tokens
 {{DESIGN_TOKENS}}

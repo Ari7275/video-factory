@@ -19,11 +19,12 @@ export function Storyboard({
   const [error, setError] = useState<string | null>(null);
   const dirty = JSON.stringify(draft.scenes) !== JSON.stringify(plan.scenes);
 
-  const save = async () => {
+  // Both paths make a new version from the storyboard and never call a model.
+  const save = async (withEdits: boolean) => {
     setBusy(true);
     setError(null);
     try {
-      await api.saveStudioPlan(version.id, draft);
+      await api.rerenderStudio(version.id, 'deterministic', withEdits ? draft : undefined);
       await qc.invalidateQueries({ queryKey: ['project', version.projectId] });
       onUpdated();
     } catch (e) {
@@ -45,8 +46,12 @@ export function Storyboard({
           </CardDescription>
         </div>
         {dirty ? (
-          <Button size="sm" loading={busy} onClick={save}>
+          <Button size="sm" loading={busy} onClick={() => save(true)}>
             Update the video
+          </Button>
+        ) : version.status === 'succeeded' ? (
+          <Button size="sm" variant="outline" loading={busy} onClick={() => save(false)} title="Renders this storyboard again as a new version. Layout is checked on this computer. No AI model is called.">
+            Re-render without AI
           </Button>
         ) : null}
       </CardHeader>

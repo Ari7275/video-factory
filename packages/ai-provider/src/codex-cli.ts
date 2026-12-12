@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { ProcessError, resolveBinary, runProcess } from '@vf/media-processing';
+import { NO_TOOLS_PREAMBLE, assertWithinInputBudget } from './guard';
 import { extractJson, formatZodIssues } from './json-schema';
 import { foldCodexUsage, sessionIdFromEvent } from './usage-events';
 import {
@@ -77,6 +79,21 @@ export function buildCodexExecArgs(params: {
   if (params.model) args.push('--model', params.model);
   args.push('-');
   return args;
+}
+
+/**
+ * True for an event that shows the model using a tool: a shell command, a file change, a web search
+ * or an MCP call. Generation needs none of them, so any of these aborts the call.
+ */
+export function isToolUseEvent(ev: { type?: string; item?: { type?: string } } | null | undefined): boolean {
+  if (!ev || (ev.type !== 'item.started' && ev.type !== 'item.completed' && ev.type !== 'item.updated')) return false;
+  const kind = ev.item?.type ?? '';
+  return kind === 'command_execution' || kind === 'file_change' || kind === 'web_search' || kind === 'mcp_tool_call';
+}
+
+/** An empty folder outside the workspace. Codex starts there, so there is nothing nearby to read. */
+export async function emptyCodexCwd(): Promise<string> {
+  return mkdtemp(path.join(tmpdir(), 'vf-codex-'));
 }
 
 export function parseLoginStatus(text: string): ProviderHealth['authMode'] {
@@ -185,7 +202,8 @@ export class CodexCliProvider implements AiProvider {
 
     const maxAttempts = Math.max(1, Math.min(req.maxAttempts ?? 2, 4));
     const started = Date.now();
-    let prompt = req.prompt;
+    assertWithinInputBudget(req);
+    let prompt = NO_TOOLS_PREAMBLE + req.prompt;
     let lastError: AiProviderError | null = null;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -212,15 +230,17 @@ export class CodexCliProvider implements AiProvider {
         };
         await req.onAttempt?.(obs);
       };
+      // Prompt, schema and output are kept for inspection. Codex itself runs in an empty folder.
       const workDir = path.join(this.options.scratchDir, `${req.schemaName}-${Date.now()}-${randomUUID().slice(0, 8)}`);
       await mkdir(workDir, { recursive: true });
+      const cwd = await emptyCodexCwd();
       const schemaPath = path.join(workDir, 'schema.json');
       const outputPath = path.join(workDir, 'output.json');
       await writeFile(schemaPath, JSON.stringify(req.jsonSchema, null, 2));
       await writeFile(path.join(workDir, 'prompt.md'), prompt);
 
       const args = buildCodexExecArgs({
-        workDir,
+        workDir: cwd,
         schemaPath,
         outputPath,
         model: this.options.model,
@@ -230,18 +250,29 @@ export class CodexCliProvider implements AiProvider {
       });
       req.onLog?.('info', `Codex attempt ${attempt}/${maxAttempts} started`);
       const errors: string[] = [];
+      const stop = new AbortController();
+      const onOuterAbort = () => stop.abort();
+      // A signal that is already aborted never fires 'abort', so carry its state over first.
+      if (req.signal?.aborted) stop.abort();
+      else req.signal?.addEventListener('abort', onOuterAbort, { once: true });
+      let toolUse: string | null = null;
       try {
         await runProcess(bin, args, {
           env: sanitizedEnv(),
-          cwd: workDir,
+          cwd,
           stdin: prompt,
-          signal: req.signal,
+          signal: stop.signal,
           timeoutMs: req.timeoutMs ?? this.options.defaultTimeoutMs ?? 420_000,
           onStdoutLine: (line) => {
             const ev = this.handleEvent(line, errors, req.onLog);
             if (!ev) return;
             events.push(ev);
             providerSessionId = sessionIdFromEvent(ev) ?? providerSessionId;
+            if (!toolUse && isToolUseEvent(ev)) {
+              toolUse = `${ev.item?.type ?? 'tool'}${ev.item?.command ? `: ${ev.item.command.slice(0, 200)}` : ''}`;
+              req.onLog?.('warn', `Codex tried to use a tool (${toolUse}). The call was stopped.`);
+              stop.abort();
+            }
           },
           onStderrLine: (line) => {
             if (/^WARNING: proceeding, even though/.test(line)) return;
@@ -250,6 +281,14 @@ export class CodexCliProvider implements AiProvider {
         });
       } catch (err) {
         if (err instanceof ProcessError) {
+          if (err.code === 'CANCELLED' && toolUse && !req.signal?.aborted) {
+            await observe('failure', 'TOOL_USE_BLOCKED');
+            throw new AiProviderError(
+              'TOOL_USE_BLOCKED',
+              `Codex tried to use a tool (${toolUse}), so the call was stopped.`,
+              'The request was not retried. The model must answer from the prompt alone.',
+            );
+          }
           if (err.code === 'CANCELLED') {
             await observe('cancelled', 'CANCELLED');
             throw new AiProviderError('CANCELLED', 'Generation cancelled');
@@ -270,6 +309,14 @@ export class CodexCliProvider implements AiProvider {
         }
         await observe('failure', 'PROVIDER_ERROR');
         throw err;
+      } finally {
+        req.signal?.removeEventListener('abort', onOuterAbort);
+        await rm(cwd, { recursive: true, force: true }).catch(() => undefined);
+      }
+      if (toolUse) {
+        // The process ended on its own before the abort landed. The answer is still not trusted.
+        await observe('failure', 'TOOL_USE_BLOCKED');
+        throw new AiProviderError('TOOL_USE_BLOCKED', `Codex tried to use a tool (${toolUse}), so the call was stopped.`, 'The request was not retried. The model must answer from the prompt alone.');
       }
 
       if (!existsSync(outputPath)) {
@@ -284,12 +331,16 @@ export class CodexCliProvider implements AiProvider {
       } catch (e) {
         lastError = new AiProviderError('INVALID_OUTPUT', `Codex returned non-JSON output: ${(e as Error).message}`);
         await observe('failure', 'INVALID_OUTPUT');
-        prompt = `${req.prompt}\n\nIMPORTANT: Your previous answer was not valid JSON. Reply with only the JSON object.`;
+        prompt = `${NO_TOOLS_PREAMBLE}${req.prompt}\n\nIMPORTANT: Your previous answer was not valid JSON. Reply with only the JSON object.`;
         continue;
       }
       const parsed = req.schema.safeParse(json);
       if (parsed.success) {
         req.onLog?.('info', `Codex produced a valid ${req.schemaName} in ${Math.round((Date.now() - started) / 1000)}s`);
+        const reported = foldCodexUsage(events)?.inputTokens ?? null;
+        if (req.maxInputTokens && reported != null && reported > req.maxInputTokens) {
+          req.onLog?.('warn', `Codex reported ${reported} input tokens for ${req.schemaName}, above the ${req.maxInputTokens}-token limit for one call. It counts toward the job's token ceiling.`);
+        }
         await observe('success', null);
         return {
           data: parsed.data,
@@ -304,7 +355,7 @@ export class CodexCliProvider implements AiProvider {
       req.onLog?.('warn', `Codex output failed validation:\n${issues}`);
       lastError = new AiProviderError('INVALID_OUTPUT', `Codex output failed schema validation:\n${issues}`);
       await observe('failure', 'INVALID_OUTPUT');
-      prompt = `${req.prompt}\n\nIMPORTANT: Your previous answer failed validation with these issues:\n${issues}\nReturn a corrected JSON object that satisfies every constraint.`;
+      prompt = `${NO_TOOLS_PREAMBLE}${req.prompt}\n\nIMPORTANT: Your previous answer failed validation with these issues:\n${issues}\nReturn a corrected JSON object that satisfies every constraint.`;
     }
     throw lastError ?? new AiProviderError('PROVIDER_ERROR', 'Codex generation failed');
   }
@@ -328,7 +379,7 @@ export class CodexCliProvider implements AiProvider {
         break;
       case 'item.completed':
         if (ev.item?.type === 'reasoning' && ev.item.text) onLog?.('debug', `Codex reasoning: ${ev.item.text.slice(0, 300)}`);
-        else if (ev.item?.type === 'command_execution') onLog?.('warn', `Codex attempted a command (sandboxed, read-only): ${ev.item.command ?? ''}`);
+        else if (ev.item?.type === 'command_execution') onLog?.('warn', `Codex attempted a command (blocked): ${(ev.item.command ?? '').slice(0, 200)}`);
         break;
       case 'turn.completed':
         if (ev.usage && typeof ev.usage.input_tokens === 'number') {

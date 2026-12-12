@@ -11,6 +11,8 @@ const LABELS: Record<QualityState, string> = {
   unverified: 'Repaired but not reverified',
 };
 
+const ROLLED_BACK_LABEL = 'Render completed with unresolved issues, repair rolled back';
+
 export function qualityLabel(state: QualityState): string {
   return LABELS[state];
 }
@@ -33,12 +35,15 @@ export function resolveQualityState(input: {
   verified?: boolean | null;
   coverageComplete: boolean;
   graphicCount: number;
+  /** A repair was tried, failed its check, and the earlier plan shipped instead. */
+  rolledBack?: boolean;
 }): { state: QualityState; label: string } {
   if (input.jobStatus === 'failed') return { state: 'failed', label: LABELS.failed };
   if (input.jobStatus === 'queued' || input.jobStatus === 'running' || input.jobStatus === 'cancelled') {
     return { state: 'processing', label: input.jobStatus === 'cancelled' ? 'Cancelled' : LABELS.processing };
   }
   if (!input.reviewEnabled || input.skipped) return { state: 'unavailable', label: LABELS.unavailable };
+  if (input.rolledBack) return { state: 'unresolved', label: ROLLED_BACK_LABEL };
   if (input.repairFailed && input.blockingFindings > 0) return { state: 'repair_failed', label: LABELS.repair_failed };
   if (input.repairApplied && input.verified === true && input.blockingFindings === 0 && input.compliant !== false) {
     return { state: 'verified', label: LABELS.verified };

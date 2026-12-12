@@ -8,7 +8,7 @@ import {
   useCurrentFrame,
   useVideoConfig,
 } from 'remotion';
-import { INTENSITY_FACTORS, STYLE_PRESETS, type ColorGrade, type Timeline, type Zoom } from '@vf/contracts';
+import { INTENSITY_FACTORS, STYLE_PRESETS, captionReserve, type ColorGrade, type Timeline, type Zoom } from '@vf/contracts';
 import { Captions } from './captions';
 import { useFontsReady } from './fonts';
 import { GraphicView } from './graphics';
@@ -187,7 +187,10 @@ export function VideoFactoryComposition(props: Timeline) {
       {styleLook && props.captions.enabled ? (
         <AbsoluteFill
           style={{
-            background: 'linear-gradient(to top, rgba(0,0,0,0.35) 0%, rgba(0,0,0,0) 38%)',
+            // Darkens the reserved caption band (plus a soft fade above it) so captions stay readable.
+            background: `linear-gradient(to top, rgba(0,0,0,0.35) 0%, rgba(0,0,0,0) ${Math.round(
+              Math.min(45, Math.max(20, (1 - captionReserve({ width, height }, preset, !props.videoSrc).y / height) * 100 + 10)),
+            )}%)`,
             pointerEvents: 'none',
           }}
         />

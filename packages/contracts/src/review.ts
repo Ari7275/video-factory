@@ -49,8 +49,39 @@ export const RepairVerificationSchema = z.object({
       }),
     )
     .max(12),
+  /** One verdict per original finding id. Older verifications have none. */
+  checks: z
+    .array(
+      z.object({
+        findingId: z.string(),
+        status: z.enum(['resolved', 'unresolved', 'unclear']),
+        note: z.string(),
+      }),
+    )
+    .max(16)
+    .default([]),
 });
 export type RepairVerification = z.infer<typeof RepairVerificationSchema>;
+
+/**
+ * A problem found by geometry or pixel checks, without a model.
+ * Times are timeline seconds. These feed the reviewer's ISSUES block and pick the frames it sees.
+ */
+export const DeterministicIssueSchema = z.object({
+  code: z.string().max(40),
+  /** Graphic (scene) id. Null for a whole-frame issue. */
+  graphicId: z.string().max(80).nullable(),
+  elementId: z.string().max(32).nullable().default(null),
+  fromSec: z.number().nonnegative(),
+  toSec: z.number().nonnegative(),
+  message: z.string().max(400),
+  severity: ReviewSeveritySchema,
+});
+export type DeterministicIssue = z.input<typeof DeterministicIssueSchema>;
+
+/** How a studio render may judge its picture. `none` and `deterministic` never call a model. */
+export const StudioReviewModeSchema = z.enum(['ai', 'deterministic', 'none']);
+export type StudioReviewMode = z.infer<typeof StudioReviewModeSchema>;
 
 const cut = (value: string, max: number) => value.slice(0, max);
 

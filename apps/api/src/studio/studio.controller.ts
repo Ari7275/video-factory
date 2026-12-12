@@ -71,6 +71,13 @@ export class StudioController {
     return this.studio.plan(id);
   }
 
+  /** Renders a version again as a new version without any AI call. Body: `{ review: 'none' | 'deterministic', plan?: StudioPlan }`. */
+  @Post('versions/:id/studio/rerender')
+  rerender(@Param('id', uuid) id: string, @Body() body: unknown) {
+    const req = parseBody(z.object({ review: z.enum(['none', 'deterministic']).default('deterministic'), plan: z.unknown().optional() }), body ?? {});
+    return this.studio.rerender(id, req.review, req.plan);
+  }
+
   @Put('versions/:id/studio-plan')
   savePlan(@Param('id', uuid) id: string, @Body() body: unknown) {
     const req = parseBody(z.object({ plan: z.unknown() }), body);
