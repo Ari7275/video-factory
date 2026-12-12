@@ -15,6 +15,8 @@ import type {
   StudioBrief,
   StudioPlan,
   StudioPlanDto,
+  SpeechPreviewRequest,
+  SpeechStatusDto,
   StudioStateDto,
   Timeline,
   TranscriptDto,
@@ -106,6 +108,19 @@ export const api = {
   retryJob: (id: string) => request<JobDto>('POST', `/api/jobs/${id}/retry`),
   accountUsage: () => request<AccountQuotaDto>('GET', '/api/usage/account'),
   usage: (from?: string, to?: string) => request<UsageSummaryDto>('GET', `/api/usage${from || to ? `?${new URLSearchParams({ ...(from ? { from } : {}), ...(to ? { to } : {}) })}` : ''}`),
+  speechStatus: () => request<SpeechStatusDto>('GET', '/api/speech'),
+  previewSpeech: async (body: SpeechPreviewRequest) => {
+    const res = await fetch('/api/speech/preview', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      throw new ApiError(data?.message ?? res.statusText, res.status, data);
+    }
+    return URL.createObjectURL(await res.blob());
+  },
 };
 
 /** Uploads with progress reporting (fetch has no upload progress). */

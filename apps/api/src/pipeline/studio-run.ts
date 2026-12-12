@@ -31,12 +31,17 @@ import {
   generateAmbientBed,
   mixVoiceWithBed,
   muxAudioOntoVideo,
+  applySpeechTempo,
+  chatterboxPython,
+  chooseSpeechEngine,
   probeMedia,
   resolveSystemVoice,
+  synthesizeChatterbox,
   scaleVideo,
   systemSpeechAvailable,
   synthesizeSpeech,
   writeSilenceWav,
+  CHATTERBOX_INSTALL,
   type MediaTools,
 } from '@vf/media-processing';
 import { isModelPresent, modelPath, transcribeWithWhisper } from '@vf/transcription';
@@ -272,8 +277,8 @@ export async function runStudioJob(args: StudioRunArgs): Promise<void> {
 
   const narrated = await run(
     'studio_narrate',
-    2,
-    { plan: planned.hash, voice: brief.voice, rate: brief.rate, narration: brief.narration, assets: assets.map((asset) => asset.sha256), whisper: brief.narration === 'system' ? app.whisperModel : null },
+    3,
+    { plan: planned.hash, voice: brief.voice, rate: brief.rate, narration: brief.narration, speechEngine: brief.speechEngine, assets: assets.map((asset) => asset.sha256), whisper: brief.narration === 'system' ? app.whisperModel : null },
     async (dir, note) => narrate({
       dir,
       tools,
@@ -635,41 +640,90 @@ async function narrate(input: {
     await writeJson(input.dir, 'beats.json', { audioFile: null, sceneDurations: plan.scenes.map((scene) => ({ id: scene.id, durationSec: scene.durationSec })), alignment: 'silent' });
     return { mode: 'silent', audioFile: null, voice: null };
   }
-  if (!systemSpeechAvailable()) {
-    throw new StageError('SPEECH_UNAVAILABLE', 'Spoken narration needs the macOS speech synthesizer, which is not available.', 'Choose “Text on screen” and make the video again.', false);
+  const chatterbox = chatterboxPython(input.ws.root);
+  const choice = chooseSpeechEngine(input.brief.speechEngine, !!chatterbox, plan.language);
+  if (choice.unavailable) {
+    throw new StageError('CHATTERBOX_MISSING', 'Chatterbox is not installed, so this narration was not started.', CHATTERBOX_INSTALL, false);
   }
-  let voice: string | null;
-  try {
-    voice = await resolveSystemVoice(input.brief.voice, plan.language, input.signal);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'No speaking voice is available.';
-    throw new StageError('SPEECH_VOICE_MISSING', message, plan.language === 'he'
-        ? 'On this Mac the Hebrew voice is Carmit. If it is really missing: System Settings → Accessibility → Spoken Content → System Voice → Manage Voices, then download Hebrew. Or choose “Text on screen”.'
-        : 'Choose “Text on screen” and make the video again.', false);
+  if (choice.hebrewOnMac) {
+    await input.log('Chatterbox is installed, and Hebrew stays on the Mac voice. On this computer Chatterbox did not pronounce a Hebrew script. No speech service is called.');
   }
   const pieces: string[] = [];
   const sceneDurations: { id: string; durationSec: number }[] = [];
-  for (let index = 0; index < plan.scenes.length; index++) {
-    const scene = plan.scenes[index]!;
-    input.note(index / plan.scenes.length);
-    if (!scene.spokenText.trim()) {
-      const gap = path.join(input.dir, `${scene.id}-gap.wav`);
-      await writeSilenceWav(input.tools, gap, scene.durationSec, { signal: input.signal });
-      pieces.push(gap);
-      sceneDurations.push({ id: scene.id, durationSec: scene.durationSec });
-      continue;
+  let voice: string | null = null;
+  if (choice.engine === 'chatterbox') {
+    await input.log('Speaking with Chatterbox Multilingual on this computer. No speech service is called.');
+    const spoken = plan.scenes.filter((scene) => scene.spokenText.trim());
+    try {
+      const result = await synthesizeChatterbox({
+        python: chatterbox!,
+        script: path.join(input.ws.repoRoot, 'tools', 'chatterbox', 'narrate.py'),
+        language: plan.language,
+        scenes: spoken.map((scene) => ({ id: scene.id, text: scene.spokenText, wav: path.join(input.dir, `${scene.id}-raw.wav`) })),
+        workDir: input.dir,
+        signal: input.signal,
+      });
+      const gigabytes = result.maxRssBytes / 1_000_000_000;
+      await input.log(`Chatterbox loaded in ${result.loadSec.toFixed(1)}s on ${result.device}. Peak memory about ${gigabytes.toFixed(1)} GB.`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Chatterbox failed.';
+      throw new StageError('CHATTERBOX_FAILED', message.split('\n')[0]?.slice(0, 400) || 'Chatterbox failed.', 'The Mac voice was not used, because this video asked for Chatterbox. Fix the install, or switch the narration engine to the Mac voice.', false);
     }
-    const aiff = path.join(input.dir, `${scene.id}.aiff`);
-    const wav = path.join(input.dir, `${scene.id}.wav`);
-    await synthesizeSpeech({ text: scene.spokenText, aiffPath: aiff, voice, rate: input.brief.rate, signal: input.signal });
-    await convertToWav(input.tools, aiff, wav, { signal: input.signal });
-    await rm(aiff, { force: true });
-    const measured = (await probeMedia(input.tools, wav, input.signal)).durationSec;
-    const duration = Math.max(scene.durationSec, measured + 0.25);
-    const fitted = path.join(input.dir, `${scene.id}-fit.wav`);
-    await fitAudioDuration(input.tools, wav, fitted, duration, { signal: input.signal });
-    pieces.push(fitted);
-    sceneDurations.push({ id: scene.id, durationSec: duration });
+    voice = 'Chatterbox';
+    for (let index = 0; index < plan.scenes.length; index++) {
+      const scene = plan.scenes[index]!;
+      input.note(index / plan.scenes.length);
+      if (!scene.spokenText.trim()) {
+        const gap = path.join(input.dir, `${scene.id}-gap.wav`);
+        await writeSilenceWav(input.tools, gap, scene.durationSec, { signal: input.signal });
+        pieces.push(gap);
+        sceneDurations.push({ id: scene.id, durationSec: scene.durationSec });
+        continue;
+      }
+      const paced = path.join(input.dir, `${scene.id}.wav`);
+      await applySpeechTempo(input.tools, path.join(input.dir, `${scene.id}-raw.wav`), paced, input.brief.rate, input.signal);
+      const measured = (await probeMedia(input.tools, paced, input.signal)).durationSec;
+      const duration = Math.max(2.5, measured + 0.25);
+      const fitted = path.join(input.dir, `${scene.id}-fit.wav`);
+      await fitAudioDuration(input.tools, paced, fitted, duration, { signal: input.signal });
+      pieces.push(fitted);
+      sceneDurations.push({ id: scene.id, durationSec: duration });
+    }
+  } else {
+    if (!systemSpeechAvailable()) {
+      throw new StageError('SPEECH_UNAVAILABLE', 'Spoken narration needs the macOS speech synthesizer, which is not available.', 'Choose “Text on screen” and make the video again.', false);
+    }
+    if (input.brief.speechEngine === 'auto' && !chatterbox) await input.log('Chatterbox is not installed, so this video uses the Mac voice.');
+    try {
+      voice = await resolveSystemVoice(input.brief.voice, plan.language, input.signal);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'No speaking voice is available.';
+      throw new StageError('SPEECH_VOICE_MISSING', message, plan.language === 'he'
+        ? 'On this Mac the Hebrew voice is Carmit. If it is really missing: System Settings → Accessibility → Spoken Content → System Voice → Manage Voices, then download Hebrew. Or choose “Text on screen”.'
+        : 'Download an English voice in System Settings → Accessibility → Spoken Content, or choose “Text on screen”.', false);
+    }
+    for (let index = 0; index < plan.scenes.length; index++) {
+      const scene = plan.scenes[index]!;
+      input.note(index / plan.scenes.length);
+      if (!scene.spokenText.trim()) {
+        const gap = path.join(input.dir, `${scene.id}-gap.wav`);
+        await writeSilenceWav(input.tools, gap, scene.durationSec, { signal: input.signal });
+        pieces.push(gap);
+        sceneDurations.push({ id: scene.id, durationSec: scene.durationSec });
+        continue;
+      }
+      const aiff = path.join(input.dir, `${scene.id}.aiff`);
+      const wav = path.join(input.dir, `${scene.id}.wav`);
+      await synthesizeSpeech({ text: scene.spokenText, aiffPath: aiff, voice, rate: input.brief.rate, signal: input.signal });
+      await convertToWav(input.tools, aiff, wav, { signal: input.signal });
+      await rm(aiff, { force: true });
+      const measured = (await probeMedia(input.tools, wav, input.signal)).durationSec;
+      const duration = Math.max(scene.durationSec, measured + 0.25);
+      const fitted = path.join(input.dir, `${scene.id}-fit.wav`);
+      await fitAudioDuration(input.tools, wav, fitted, duration, { signal: input.signal });
+      pieces.push(fitted);
+      sceneDurations.push({ id: scene.id, durationSec: duration });
+    }
   }
   await concatAudio(input.tools, pieces, path.join(input.dir, 'voice.wav'), { signal: input.signal });
   const beats: Beats = { audioFile: 'voice.wav', sceneDurations, alignment: 'estimated' };

@@ -1,10 +1,9 @@
 import { existsSync } from 'node:fs';
 import { rm, writeFile } from 'node:fs/promises';
 import { runProcess } from './process';
+import { pickSystemVoice } from './speech';
 
 const SAY = '/usr/bin/say';
-const VOICE_NAME = /^[\p{L}\p{N} .'_-]{1,64}$/u;
-
 export interface SystemVoice {
   name: string;
   lang: string;
@@ -36,21 +35,9 @@ export async function listSystemVoices(signal?: AbortSignal): Promise<SystemVoic
   return parseSystemVoiceList(stdout);
 }
 
-/** Picks an installed voice. A missing Hebrew voice is an error, not a silent fallback to English. */
-export async function resolveSystemVoice(preferred: string | null, language: 'he' | 'en', signal?: AbortSignal): Promise<string | null> {
-  const voices = await listSystemVoices(signal);
-  if (preferred) {
-    if (preferred.startsWith('-') || !VOICE_NAME.test(preferred) || !voices.some((voice) => voice.name === preferred)) {
-      throw new Error(`The voice "${preferred}" is not installed on this computer.`);
-    }
-    return preferred;
-  }
-  if (language === 'he') {
-    const hebrew = voices.find((voice) => voice.lang.toLowerCase().startsWith('he'));
-    if (!hebrew) throw new Error('No Hebrew speaking voice is installed.');
-    return hebrew.name;
-  }
-  return null;
+/** Picks an installed voice for the language. A missing voice is an error, not a switch to the other language or a paid service. */
+export async function resolveSystemVoice(preferred: string | null, language: 'he' | 'en', signal?: AbortSignal): Promise<string> {
+  return pickSystemVoice(await listSystemVoices(signal), language, preferred);
 }
 
 /** Writes an AIFF file with the macOS `say` command. The text is passed as a file, never through a shell. */

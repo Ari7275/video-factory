@@ -7,7 +7,7 @@ import { api, uploadSource, uploadStudioAsset } from '@/lib/api';
 import { cn, formatBytes } from '@/lib/utils';
 import { PageHeader } from '@/components/AppLayout';
 import { GenerationSettingsForm } from '@/components/GenerationSettingsForm';
-import { Button, Card, CardContent, CardDescription, CardHeader, CardTitle, ErrorBanner, Field, Input, Progress, Segmented, SwitchRow, Textarea } from '@/components/ui';
+import { Button, Card, CardContent, CardDescription, CardHeader, CardTitle, ErrorBanner, Field, Input, Progress, Segmented, Select, SwitchRow, Textarea } from '@/components/ui';
 
 type Start = 'video' | 'audio' | 'document' | 'prompt';
 
@@ -49,6 +49,10 @@ export function NewProjectPage() {
   const [audience, setAudience] = useState('');
   const [length, setLength] = useState(60);
   const [voiceMode, setVoiceMode] = useState<'system' | 'none' | 'recording'>('system');
+  const [speechEngine, setSpeechEngine] = useState<'auto' | 'chatterbox' | 'system'>('auto');
+  const [speechVoice, setSpeechVoice] = useState('');
+  const [speechRate, setSpeechRate] = useState(165);
+  const [previewing, setPreviewing] = useState(false);
   const [voiceFile, setVoiceFile] = useState<File | null>(null);
   const [creative, setCreative] = useState('');
   const [planning, setPlanning] = useState<'local' | 'provider'>('local');
@@ -128,8 +132,9 @@ export function NewProjectPage() {
           tone: '',
           targetDurationSec: length,
           narration: start === 'audio' ? 'recording' : voiceMode,
-          voice: null,
-          rate: 165,
+          speechEngine,
+          voice: speechVoice || null,
+          rate: speechRate,
           planning,
           intelligence,
           instructions: creative,
@@ -256,19 +261,20 @@ export function NewProjectPage() {
                 <Field label="Length">
                   <Segmented value={String(length)} onChange={(value) => setLength(Number(value))} options={LENGTHS.map((item) => ({ value: String(item.sec), label: item.label }))} />
                 </Field>
-                {start !== 'audio' ? (
-                  <Field label="Voice" hint="Speech uses the Mac’s own voice. Hebrew currently uses Carmit, the installed Hebrew voice. A recording replaces that voice.">
-                    <Segmented
-                      value={voiceMode}
-                      onChange={(value) => setVoiceMode(value as 'system' | 'none' | 'recording')}
-                      options={[
-                        { value: 'system', label: 'Speak it' },
-                        { value: 'recording', label: 'My recording' },
-                        { value: 'none', label: 'Text on screen' },
-                      ]}
-                    />
-                  </Field>
-                ) : null}
+                {start !== 'audio' ? <NarrationControls
+                  voiceMode={voiceMode}
+                  onVoiceMode={setVoiceMode}
+                  engine={speechEngine}
+                  onEngine={setSpeechEngine}
+                  voice={speechVoice}
+                  onVoice={setSpeechVoice}
+                  rate={speechRate}
+                  onRate={setSpeechRate}
+                  language={settings.language === 'he' || settings.language === 'en' ? settings.language : 'auto'}
+                  previewing={previewing}
+                  onPreviewing={setPreviewing}
+                  onError={setError}
+                /> : null}
                 {needsRecording ? (
                   <Field label="Narration recording" hint="WAV, MP3, M4A, or AAC. This is the voice, not the document.">
                     {voiceFile ? (
@@ -346,5 +352,135 @@ export function NewProjectPage() {
         </div>
       </div>
     </div>
+  );
+}
+
+const RATE_OPTIONS = [
+  { value: '120', label: 'Slower' },
+  { value: '165', label: 'Normal' },
+  { value: '210', label: 'Faster' },
+];
+
+function NarrationControls({
+  voiceMode,
+  onVoiceMode,
+  engine,
+  onEngine,
+  voice,
+  onVoice,
+  rate,
+  onRate,
+  language,
+  previewing,
+  onPreviewing,
+  onError,
+}: {
+  voiceMode: 'system' | 'none' | 'recording';
+  onVoiceMode: (value: 'system' | 'none' | 'recording') => void;
+  engine: 'auto' | 'chatterbox' | 'system';
+  onEngine: (value: 'auto' | 'chatterbox' | 'system') => void;
+  voice: string;
+  onVoice: (value: string) => void;
+  rate: number;
+  onRate: (value: number) => void;
+  language: 'auto' | 'he' | 'en';
+  previewing: boolean;
+  onPreviewing: (value: boolean) => void;
+  onError: (value: string | null) => void;
+}) {
+  const speechQ = useQuery({ queryKey: ['speech'], queryFn: api.speechStatus, enabled: voiceMode === 'system' });
+  const status = speechQ.data;
+  const mac = engine === 'system' || (engine === 'auto' && status?.chatterboxInstalled === false);
+  const voices = (status?.voices ?? []).filter((item) => item.engine === 'system' && (language === 'auto' || item.language === language));
+  const samples = {
+    he: 'השריר מתכווץ כאשר אות עצבי מגיע אליו.',
+    en: 'The muscle contracts when a nerve signal arrives.',
+  };
+
+  const preview = async (spoken: 'he' | 'en') => {
+    onPreviewing(true);
+    onError(null);
+    try {
+      const url = await api.previewSpeech({
+        engine,
+        voice: mac ? voice || null : null,
+        language: spoken,
+        rate,
+        text: samples[spoken],
+      });
+      await new Audio(url).play();
+    } catch (error) {
+      onError(error instanceof Error ? error.message : 'The preview did not play.');
+    } finally {
+      onPreviewing(false);
+    }
+  };
+
+  return (
+    <>
+      <Field label="Voice" hint="A recording replaces the generated voice. Text on screen does not speak.">
+        <Segmented
+          value={voiceMode}
+          onChange={(value) => onVoiceMode(value as 'system' | 'none' | 'recording')}
+          options={[
+            { value: 'system', label: 'Speak it' },
+            { value: 'recording', label: 'My recording' },
+            { value: 'none', label: 'Text on screen' },
+          ]}
+        />
+      </Field>
+      {voiceMode === 'system' ? (
+        <>
+          <Field label="Narration engine" hint={status?.chatterboxInstalled
+            ? 'Automatic uses Chatterbox for English and the Mac voice for Hebrew. Both stay on this computer. Chatterbox did not pronounce Hebrew intelligibly here.'
+            : 'Chatterbox is not installed, so both languages use the Mac voice. Choosing Chatterbox stops an English video instead of calling a speech service. Hebrew already uses the Mac voice.'}>
+            <Segmented
+              value={engine}
+              onChange={(value) => onEngine(value as 'auto' | 'chatterbox' | 'system')}
+              options={[
+                { value: 'auto', label: 'Automatic' },
+                { value: 'chatterbox', label: 'Chatterbox' },
+                { value: 'system', label: 'Mac voice' },
+              ]}
+            />
+          </Field>
+          {status && !status.chatterboxInstalled ? (
+            <pre className="whitespace-pre-wrap rounded-lg border border-border bg-background/50 p-3 text-xs text-muted-foreground">{status.install}</pre>
+          ) : null}
+          {mac ? (
+            <Field label="Mac voice" hint="Hebrew uses an installed Hebrew voice, and English uses an installed English voice. The language comes from the words when it is set to Automatic.">
+              <Select
+                value={voice || '__auto__'}
+                onValueChange={(value) => onVoice(value === '__auto__' ? '' : value)}
+                options={[{ value: '__auto__', label: language === 'he' ? 'Hebrew voice on this Mac' : language === 'en' ? 'English voice on this Mac' : 'Match the language' }, ...voices.map((item) => ({ value: item.name, label: item.label }))]}
+              />
+            </Field>
+          ) : (
+            <p className="text-xs text-muted-foreground">Chatterbox uses its built-in English voice. A Hebrew script is spoken by the Mac voice.</p>
+          )}
+          <Field label="Speech speed">
+            <Segmented value={String(rate)} onChange={(value) => onRate(Number(value))} options={RATE_OPTIONS} />
+          </Field>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="secondary" type="button" disabled={previewing} loading={previewing} onClick={() => void preview('he')}>
+              Play Hebrew
+            </Button>
+            <Button variant="secondary" type="button" disabled={previewing} onClick={() => void preview('en')}>
+              Play English
+            </Button>
+          </div>
+          {status ? (
+            <details className="text-xs text-muted-foreground">
+              <summary className="cursor-pointer">Licenses for the engine, the weights, and the voices</summary>
+              <ul className="mt-2 space-y-2">
+                {status.licenses.map((item) => (
+                  <li key={item.part}><span className="font-medium text-foreground">{item.name}.</span> {item.terms}</li>
+                ))}
+              </ul>
+            </details>
+          ) : null}
+        </>
+      ) : null}
+    </>
   );
 }

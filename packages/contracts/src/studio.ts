@@ -37,6 +37,11 @@ export const StudioBriefSchema = z.object({
   tone: z.string().max(180).default(''),
   targetDurationSec: z.number().int().min(5).max(1800).default(60),
   narration: z.enum(['none', 'system', 'recording']).default('none'),
+  /**
+   * Automatic uses Chatterbox on this computer when it is installed, and the Mac voice when it is not.
+   * Choosing Chatterbox never falls through to a paid service. A missing install stops the job.
+   */
+  speechEngine: z.enum(['auto', 'chatterbox', 'system']).default('auto'),
   voice: z.string().max(100).nullable().default(null),
   rate: z.number().int().min(80).max(280).default(165),
   /**

@@ -17,3 +17,4 @@ export * from './repair';
 export * from './design';
 export * from './usage';
 export * from './studio';
+export * from './speech';
