@@ -130,7 +130,7 @@ export function runProcess(command: string, args: readonly string[], opts: RunOp
         ),
       );
     });
-    child.on('close', (code) => {
+    const settle = (code: number | null) => {
       finish(() => {
         const tail = stderr.slice(-4000);
         const name = path.basename(command);
@@ -141,9 +141,26 @@ export function runProcess(command: string, args: readonly string[], opts: RunOp
           reject(new ProcessError(`${name} exited with code ${code}: ${lastMeaningfulLine(tail)}`, 'EXIT', code, tail));
         else resolve({ exitCode: 0, stdout, stderr });
       });
+    };
+    // 'close' waits for every stdio pipe to close. A grandchild that inherited the pipes (a helper the
+    // tool started) can hold them open long after the process itself exited, so 'exit' also settles:
+    // promptly after a kill, or after a grace period for the last output otherwise.
+    child.on('close', (code) => settle(code));
+    child.on('exit', (code) => {
+      if (settled) return;
+      setTimeout(() => {
+        if (settled) return;
+        settle(code);
+        child.stdout.destroy();
+        child.stderr.destroy();
+      }, killReason ? EXIT_GRACE_AFTER_KILL_MS : EXIT_GRACE_MS);
     });
   });
 }
+
+/** How long to wait for buffered output after the process exited, before settling without 'close'. */
+const EXIT_GRACE_MS = 2000;
+const EXIT_GRACE_AFTER_KILL_MS = 150;
 
 function lastMeaningfulLine(text: string): string {
   const lines = text

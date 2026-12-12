@@ -5,9 +5,31 @@
  */
 
 import { z } from 'zod';
-import { blankElement, sanitizePath, type Graphic, type GraphicElement, type GraphicTrack, type GraphicEase } from './graphics';
+import { normalizePreset } from './choreography';
+import {
+  GraphicElementSchema,
+  STAGE_KITS,
+  TRANSITION_KINDS,
+  blankElement,
+  sanitizeColor,
+  sanitizePath,
+  type CastMember,
+  type ChoreoCue,
+  type Graphic,
+  type GraphicCamera,
+  type GraphicCue,
+  type GraphicElement,
+  type GraphicEase,
+  type GraphicFinish,
+  type GraphicFocus,
+  type GraphicIntent,
+  type GraphicStage,
+  type GraphicTrack,
+  type GraphicTransition,
+  type StageKit,
+} from './graphics';
 import { GRAPHIC_FIDELITY, GRAPHIC_LOOKS } from './looks';
-import { PROCEDURAL_OBJECTS } from './objects';
+import { PROCEDURAL_OBJECTS, objectAspect } from './objects';
 import { parseSvgPath } from './path-geometry';
 
 export const GRAPHIC_NODE_KINDS = [
@@ -31,6 +53,7 @@ export const GRAPHIC_NODE_KINDS = [
   'flow',
   'compare',
   'axes',
+  'character',
 ] as const;
 
 export const AiGraphicNodeSchema = z.object({
@@ -66,7 +89,154 @@ export const AiGraphicWireSchema = z.object({
 });
 export type AiGraphicWire = z.infer<typeof AiGraphicWireSchema>;
 
-const EASE = new Set(['linear', 'easeInOut', 'easeOut', 'spring']);
+/**
+ * Studio wire graphic: the compact graphic plus scene-level direction. Every new field is nullable, so the
+ * strict JSON schema requires it while older provider outputs (without the fields) still parse.
+ */
+export const AiStudioGraphicWireSchema = AiGraphicWireSchema.extend({
+  /** `kit=city;time=dusk;seed=3;horizon=0.72;palette=warm` */
+  stage: z.string().max(160).nullable().optional(),
+  /** Tracks over x, y, zoom, rot in the motion syntax, then `|shake=0.2`: `zoom:0@1,c2@1.3:easeInOut;x:0@0.5,1@0.6|shake=0.1` */
+  camera: z.string().max(500).nullable().optional(),
+  /** `vignette=0.3;grain=0.1;haze=0.2;glow=0.3;light=300` */
+  finish: z.string().max(120).nullable().optional(),
+  /** `kind=fade;dur=0.6` */
+  transition: z.string().max(60).nullable().optional(),
+  /** `target@c1-c3|other@0.5-0.9` */
+  focus: z.string().max(300).nullable().optional(),
+  /** Short phrases quoted from this scene's narration, in spoken order. `@c1` is the first. */
+  cues: z.array(z.string().max(120)).max(8).nullable().optional(),
+  intent: z.object({ understand: z.string().max(200), change: z.string().max(200), takeaway: z.string().max(200) }).nullable().optional(),
+});
+export type AiStudioGraphicWire = z.infer<typeof AiStudioGraphicWireSchema>;
+
+/** Plan-level cast on the wire. `palette` and `features` are `key=value` bags. */
+export const AiCastWireSchema = z.object({
+  id: z.string().max(24),
+  body: z.enum(['human', 'robot', 'creature']),
+  name: z.string().max(40),
+  /** `skin=#c68642;hair=#2b1b12;outfit=#2563eb;accent=#f59e0b` */
+  palette: z.string().max(160),
+  /** `hair=short;glasses=1;build=slim` */
+  features: z.string().max(160),
+});
+export type AiCastWire = z.infer<typeof AiCastWireSchema>;
+
+/** Hard caps applied while compiling, so one oversized node never fails the whole graphic. */
+export const WIRE_LIMITS = { elements: 80, tracks: 10, keys: 12, values: 8, labels: 8, emph: 3, poses: 12, expressions: 12, colors: 8, cues: 8, focus: 6, cast: 4 } as const;
+
+const EASE = new Set(['linear', 'easeInOut', 'easeOut', 'spring', 'backOut', 'expoOut', 'sineInOut']);
+const TOKEN = /^[A-Za-z0-9_-]{1,24}$/;
+const ROLES = new Set(['subject', 'support', 'label', 'decor']);
+const CHOREO_KEYS = new Set(['enter', 'exit', 'emph', 'idle', 'pose', 'face', 'color', 'stagger']);
+
+/** Cue ids and their provisional times (scene-normalized) while compiling one graphic. */
+interface CueTable {
+  ids: string[];
+  t: Record<string, number>;
+}
+
+const NO_CUES: CueTable = { ids: [], t: {} };
+
+function clampNum(v: number, lo: number, hi: number): number {
+  return Math.min(hi, Math.max(lo, v));
+}
+
+/** `0.4` or `c2`. Returns the time and the cue id (null for a plain number). Unknown cues return null. */
+function timeRef(raw: string | undefined, cues: CueTable): { t: number; cue: string | null } | null {
+  const tok = (raw ?? '').trim();
+  if (!tok) return null;
+  const ref = /^c(\d{1,2})$/i.exec(tok);
+  if (ref) {
+    const id = `c${Number(ref[1])}`;
+    if (!cues.ids.includes(id)) return null;
+    return { t: cues.t[id] ?? 0, cue: id };
+  }
+  const n = Number(tok);
+  return Number.isFinite(n) ? { t: clampNum(n, 0, 1), cue: null } : null;
+}
+
+function token(value: string | undefined, max = 24): string | null {
+  const v = (value ?? '').trim().slice(0, max);
+  return TOKEN.test(v) ? v : null;
+}
+
+interface ElementChoreo {
+  choreo: GraphicElement['choreo'];
+  poses: NonNullable<GraphicElement['poses']>;
+  expressions: NonNullable<GraphicElement['expressions']>;
+  colors: NonNullable<GraphicElement['colors']>;
+}
+
+/** `pop@c2/0.7` -> cue. Unknown presets become the slot's safe default; an unknown cue uses `fallbackAt`. */
+function cueOf(slot: 'enter' | 'exit' | 'emph', raw: string, cues: CueTable, fallbackAt: number): ChoreoCue | null {
+  const [head, durRaw] = raw.split('/');
+  const [presetRaw, atRaw] = (head ?? '').split('@');
+  if (!presetRaw?.trim()) return null;
+  const preset = normalizePreset(slot, presetRaw);
+  if (!preset) return null;
+  const when = timeRef(atRaw, cues);
+  const cue: ChoreoCue = { preset, at: when?.t ?? fallbackAt };
+  if (when?.cue) cue.cue = when.cue;
+  const dur = Number(durRaw);
+  if (durRaw !== undefined && Number.isFinite(dur) && dur > 0) cue.dur = clampNum(dur, 0.08, 6);
+  return cue;
+}
+
+/** Choreography segments (`key=...`) of a node `motion` string. Track segments (`prop:...`) are ignored here. */
+function choreoOf(raw: string | null, cues: CueTable): ElementChoreo {
+  const out: ElementChoreo = { choreo: undefined, poses: [], expressions: [], colors: [] };
+  if (!raw?.trim()) return out;
+  const choreo: NonNullable<GraphicElement['choreo']> = {};
+  let stagger: number | null = null;
+  for (const part of raw.split(';')) {
+    const eq = part.indexOf('=');
+    const colon = part.indexOf(':');
+    if (eq <= 0 || (colon >= 0 && colon < eq)) continue;
+    const key = part.slice(0, eq).trim();
+    if (!CHOREO_KEYS.has(key)) continue;
+    const body = part.slice(eq + 1).trim();
+    if (key === 'enter' || key === 'exit') {
+      const cue = cueOf(key, body.split(',')[0] ?? '', cues, key === 'exit' ? 0.92 : 0);
+      if (cue) choreo[key] = cue;
+    } else if (key === 'emph') {
+      for (const item of body.split(',')) {
+        if ((choreo.emph?.length ?? 0) >= WIRE_LIMITS.emph) break;
+        const cue = cueOf('emph', item, cues, 0.5);
+        if (cue) choreo.emph = [...(choreo.emph ?? []), cue];
+      }
+    } else if (key === 'idle') {
+      const idle = normalizePreset('idle', body);
+      if (idle) choreo.idle = idle;
+    } else if (key === 'stagger') {
+      const n = Number(body);
+      if (Number.isFinite(n) && n > 0) stagger = clampNum(n, 0.02, 1);
+    } else {
+      for (const item of body.split(',')) {
+        const at = item.lastIndexOf('@');
+        const valueRaw = at >= 0 ? item.slice(0, at) : item;
+        const [whenToken, easeRaw] = (at >= 0 ? item.slice(at + 1) : '0').split(':');
+        const when = timeRef(whenToken, cues);
+        if (!when) continue;
+        const cueField = when.cue ? { cue: when.cue } : {};
+        if (key === 'pose' && out.poses.length < WIRE_LIMITS.poses) {
+          const pose = token(valueRaw);
+          const ease = EASE.has(easeRaw ?? '') ? (easeRaw as GraphicEase) : 'easeInOut';
+          if (pose) out.poses.push({ t: when.t, pose, ease, ...cueField });
+        } else if (key === 'face' && out.expressions.length < WIRE_LIMITS.expressions) {
+          const face = token(valueRaw);
+          if (face) out.expressions.push({ t: when.t, face, ...cueField });
+        } else if (key === 'color' && out.colors.length < WIRE_LIMITS.colors) {
+          const fill = sanitizeColor(valueRaw.trim() || null);
+          if (fill && fill.startsWith('#')) out.colors.push({ t: when.t, fill, ...cueField });
+        }
+      }
+    }
+  }
+  if (stagger !== null) choreo.enter = { ...(choreo.enter ?? { preset: 'rise', at: 0 }), stagger };
+  if (choreo.enter || choreo.exit || choreo.emph || choreo.idle) out.choreo = choreo;
+  return out;
+}
 const PROPS = new Set(['x', 'y', 'w', 'h', 'rotation', 'scale', 'opacity', 'draw', 'along']);
 
 function bag(raw: string | null): Record<string, string> {
@@ -111,15 +281,34 @@ function motionOf(raw: string | null): { tracks: GraphicTrack[]; alongMode: Grap
         return { t: Number(tRaw), v: Number(vRaw), ease };
       })
       .filter((key) => Number.isFinite(key.t) && Number.isFinite(key.v))
-      .slice(0, 8);
-    if (keys.length) tracks.push({ prop: prop as GraphicTrack['prop'], keys });
+      .slice(0, WIRE_LIMITS.keys);
+    if (keys.length && tracks.length < WIRE_LIMITS.tracks && !tracks.some((tr) => tr.prop === prop)) tracks.push({ prop: prop as GraphicTrack['prop'], keys });
   }
   return { tracks, alongMode };
 }
 
+function styleExtras(style: Record<string, string>): Partial<GraphicElement> {
+  const extra: Partial<GraphicElement> = {};
+  const depth = Number(style.depth);
+  if (style.depth !== undefined && style.depth !== '' && Number.isFinite(depth)) extra.depth = clampNum(depth, -1, 1);
+  if (ROLES.has(style.role ?? '')) extra.role = style.role as GraphicElement['role'];
+  const variant = token(style.variant);
+  if (variant) extra.variant = variant;
+  const state = token(style.state);
+  if (state) extra.state = state;
+  const aspect = Number(style.aspect);
+  if (style.aspect !== undefined && style.aspect !== '' && Number.isFinite(aspect)) extra.aspect = aspect > 0 ? clampNum(aspect, 0.05, 20) : null;
+  if (style.lead === '1' || style.lead === '0') extra.lead = style.lead === '1';
+  return extra;
+}
+
+/** Cues of the graphic being compiled. Set only inside `compileNodes`. */
+let activeCues: CueTable = NO_CUES;
+
 function base(node: AiGraphicNode, type: GraphicElement['type'], extra: Partial<GraphicElement> = {}): GraphicElement {
   const style = bag(node.style);
   const motion = motionOf(node.motion);
+  const choreo = choreoOf(node.motion, activeCues);
   const align = style.align === 'start' || style.align === 'end' || style.align === 'center' ? style.align : 'center';
   const dir = style.dir === 'ltr' || style.dir === 'rtl' || style.dir === 'auto' ? style.dir : 'auto';
   return blankElement({
@@ -131,8 +320,8 @@ function base(node: AiGraphicNode, type: GraphicElement['type'], extra: Partial<
     w: node.w,
     h: node.h,
     fill: node.fill,
-    text: node.text,
-    stroke: style.stroke ?? null,
+    text: node.text?.slice(0, 240) ?? null,
+    stroke: sanitizeColor(style.stroke ?? null),
     strokeWidth: num(style.sw, 0),
     radius: num(style.radius, 0),
     rotation: num(style.rot, 0),
@@ -141,25 +330,38 @@ function base(node: AiGraphicNode, type: GraphicElement['type'], extra: Partial<
     weight: num(style.weight, 700),
     align,
     dir,
-    icon: style.icon ?? null,
+    icon: style.icon?.slice(0, 32) ?? null,
     clip: style.clip === '1',
-    seed: num(style.seed, 1),
+    seed: Math.round(num(style.seed, 1)),
     dash: num(style.dash, 0),
-    asset: style.asset ?? null,
-    anchors: style.anchors ?? null,
+    asset: style.asset?.slice(0, 32) ?? null,
+    anchors: style.anchors?.slice(0, 400) ?? null,
     tracks: motion.tracks,
     alongMode: motion.alongMode,
+    ...styleExtras(style),
+    ...(choreo.choreo ? { choreo: choreo.choreo } : {}),
+    ...(choreo.poses.length ? { poses: choreo.poses } : {}),
+    ...(choreo.expressions.length ? { expressions: choreo.expressions } : {}),
+    ...(choreo.colors.length ? { colors: choreo.colors } : {}),
     ...extra,
   });
 }
 
-function nums(value: string | undefined): number[] {
+function nums(value: string | undefined, max = 12): number[] {
   if (!value) return [];
   return value
     .split(',')
     .map((n) => Number(n.trim()))
     .filter((n) => Number.isFinite(n))
-    .slice(0, 12);
+    .slice(0, max);
+}
+
+function labelList(value: string | undefined): string[] {
+  return (value ?? '')
+    .split('|')
+    .map((s) => s.trim().slice(0, 24))
+    .filter(Boolean)
+    .slice(0, WIRE_LIMITS.labels);
 }
 
 function plotElements(node: AiGraphicNode): GraphicElement[] {
@@ -168,7 +370,7 @@ function plotElements(node: AiGraphicNode): GraphicElement[] {
   const xs = nums(data.xs);
   const ys = nums(data.ys);
   const values = ys.length ? ys : nums(data.values);
-  const labels = (data.labels ?? '').split('|').filter(Boolean).slice(0, 8);
+  const labels = labelList(data.labels);
   const group = base(node, 'group', { text: null, fill: null });
   const n = Math.max(values.length, 1);
   const xmin = num(data.xmin, xs.length ? Math.min(...xs) : 0);
@@ -318,6 +520,7 @@ function compareElements(node: AiGraphicNode): GraphicElement[] {
         h: 0.55,
         fill: node.fill,
         radius: 0.02,
+        ...(asset ? { aspect: objectAspect(asset) } : {}),
       }),
     );
     elements.push(
@@ -338,7 +541,9 @@ function compareElements(node: AiGraphicNode): GraphicElement[] {
   return elements;
 }
 
-function compileNode(node: AiGraphicNode): GraphicElement[] {
+function compileNode(raw: AiGraphicNode): GraphicElement[] {
+  // Paint is sanitized once here (hex, linear(), radial() only; never url(...)), so every macro inherits it.
+  const node: AiGraphicNode = { ...raw, fill: sanitizeColor(raw.fill) };
   const data = node.data?.trim() || '';
   const style = bag(node.style);
   if (node.kind === 'label') {
@@ -379,8 +584,16 @@ function compileNode(node: AiGraphicNode): GraphicElement[] {
     ];
   }
   if (node.kind === 'object') {
-    const name = (bag(data).name ?? data ?? style.asset ?? '').toLowerCase();
-    return [base(node, 'object', { asset: name || null, text: PROCEDURAL_OBJECTS[name] ? null : node.text ?? name })];
+    const name = (bag(data).name ?? data ?? style.asset ?? '').toLowerCase().slice(0, 32);
+    const known = !!PROCEDURAL_OBJECTS[name];
+    // Known objects are drawn at their intrinsic aspect; anchors and bounds follow the drawing.
+    const aspect = style.aspect === undefined && known ? { aspect: objectAspect(name) } : {};
+    return [base(node, 'object', { asset: name || null, text: known ? null : (node.text ?? name).slice(0, 240), ...aspect })];
+  }
+  if (node.kind === 'character') {
+    const spec = bag(data);
+    const cast = token(spec.cast ?? style.asset ?? (data.includes('=') ? '' : data));
+    return [base(node, 'character', { asset: cast, text: null })];
   }
   if (node.kind === 'path' || node.kind === 'ring') {
     const path = node.kind === 'ring' ? null : sanitizePath(data);
@@ -390,30 +603,251 @@ function compileNode(node: AiGraphicNode): GraphicElement[] {
   }
   if (node.kind === 'chart') {
     const spec = bag(data);
-    return [base(node, 'chart', { values: nums(spec.values ?? data), labels: (spec.labels ?? '').split('|').filter(Boolean), asset: spec.mode ?? null, text: null })];
+    return [base(node, 'chart', { values: nums(spec.values ?? data, WIRE_LIMITS.values), labels: labelList(spec.labels), asset: spec.mode?.slice(0, 32) ?? null, text: null })];
   }
-  if (node.kind === 'icon') return [base(node, 'icon', { icon: data || style.icon || null, text: null })];
-  if (node.kind === 'particles') return [base(node, 'particles', { values: nums(data) , text: null })];
+  if (node.kind === 'icon') return [base(node, 'icon', { icon: (data || style.icon || '').slice(0, 32) || null, text: null })];
+  if (node.kind === 'particles') return [base(node, 'particles', { values: nums(data, WIRE_LIMITS.values), text: null })];
   return [base(node, node.kind, node.kind === 'math' || node.kind === 'text' ? {} : { text: node.kind === 'group' ? null : node.text })];
 }
 
-export function compileNodes(nodes: AiGraphicNode[]): GraphicElement[] {
+/**
+ * Compiles wire nodes to elements. Each element is validated on its own: an invalid element (and anything
+ * parented to it) is dropped instead of failing the whole graphic. Duplicate ids keep the first.
+ * `cues` lets motion refer to narration cues (`@c2`); their provisional times come from `t` or are spread.
+ */
+export function compileNodes(nodes: AiGraphicNode[], opts: { cues?: GraphicCue[]; wireIds?: readonly string[] } = {}): GraphicElement[] {
   const elements: GraphicElement[] = [];
-  for (const node of nodes) {
-    if (!Number.isFinite(node.x) || !Number.isFinite(node.y) || !Number.isFinite(node.w) || !Number.isFinite(node.h)) continue;
-    for (const el of compileNode(node)) {
-      if (elements.length >= 48) return elements;
-      elements.push(el);
+  const kept = new Set<string>();
+  const previous = activeCues;
+  activeCues = cueTable(opts.cues ?? []);
+  try {
+    outer: for (const node of nodes) {
+      if (!Number.isFinite(node.x) || !Number.isFinite(node.y) || !Number.isFinite(node.w) || !Number.isFinite(node.h)) continue;
+      let compiled: GraphicElement[];
+      try {
+        compiled = compileNode(node);
+      } catch {
+        continue;
+      }
+      for (const el of compiled) {
+        if (elements.length >= WIRE_LIMITS.elements) break outer;
+        if (kept.has(el.id)) continue;
+        const parsed = GraphicElementSchema.safeParse(el);
+        if (!parsed.success) continue;
+        elements.push(parsed.data);
+        kept.add(el.id);
+      }
     }
+  } finally {
+    activeCues = previous;
   }
-  return elements;
+  // Ids of nodes that were on the wire but could not be parsed count too: their children are orphans.
+  return dropOrphans(elements, new Set([...nodes.map((n) => n.id), ...(opts.wireIds ?? [])]));
+}
+
+/** Removes elements whose parent was on the wire but did not survive compilation (recursively). */
+function dropOrphans(elements: GraphicElement[], wireIds: Set<string>): GraphicElement[] {
+  let current = elements;
+  for (;;) {
+    const ids = new Set(current.map((e) => e.id));
+    const next = current.filter((e) => !e.parent || ids.has(e.parent) || !wireIds.has(e.parent));
+    if (next.length === current.length) return next;
+    current = next;
+  }
+}
+
+function cueTable(cues: GraphicCue[]): CueTable {
+  const t: Record<string, number> = {};
+  cues.forEach((cue, i) => {
+    t[cue.id] = cue.t != null && Number.isFinite(cue.t) ? clampNum(cue.t, 0, 1) : (i + 1) / (cues.length + 1);
+  });
+  return { ids: cues.map((cue) => cue.id), t };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
-/** Accepts a compact wire graphic or a legacy graphic that already has elements. */
+const NODE_LIMITS: Record<string, number> = { id: 32, parent: 32, fill: 80, text: 240, style: 240, data: 1500, motion: 500 };
+
+/** Parses one wire node; over-long strings are truncated instead of rejecting the node. */
+function salvageNode(input: Record<string, unknown>): AiGraphicNode | null {
+  const direct = AiGraphicNodeSchema.safeParse(input);
+  if (direct.success) return direct.data;
+  const copy: Record<string, unknown> = { ...input };
+  for (const [key, max] of Object.entries(NODE_LIMITS)) {
+    if (typeof copy[key] === 'string') copy[key] = (copy[key] as string).slice(0, max);
+    else if (copy[key] === undefined && key !== 'id') copy[key] = null;
+  }
+  const retry = AiGraphicNodeSchema.safeParse(copy);
+  return retry.success ? retry.data : null;
+}
+
+/** `kit=city;time=dusk;seed=3;horizon=0.72;palette=warm`. An unknown kit falls back to `abstract`. */
+export function parseStageWire(raw: string | null | undefined): GraphicStage | null {
+  if (!raw?.trim()) return null;
+  const spec = bag(raw.includes('=') ? raw : `kit=${raw}`);
+  const kitRaw = (spec.kit ?? '').trim().toLowerCase().replace(/[\s_]+/g, '-');
+  if (!kitRaw || kitRaw === 'none') return null;
+  const kit: StageKit = (STAGE_KITS as readonly string[]).includes(kitRaw) ? (kitRaw as StageKit) : 'abstract';
+  const stage: GraphicStage = { kit };
+  if (spec.time === 'day' || spec.time === 'dusk' || spec.time === 'night') stage.time = spec.time;
+  const seed = Number(spec.seed);
+  if (spec.seed !== undefined && Number.isFinite(seed)) stage.seed = Math.round(clampNum(seed, 0, 99_999));
+  const horizon = Number(spec.horizon);
+  if (spec.horizon !== undefined && spec.horizon !== '' && Number.isFinite(horizon)) stage.horizon = clampNum(horizon, 0, 1);
+  const palette = spec.palette?.trim();
+  if (palette) {
+    const hex = sanitizeColor(palette);
+    const name = token(palette);
+    if (hex?.startsWith('#')) stage.palette = hex;
+    else if (name) stage.palette = name;
+  }
+  return stage;
+}
+
+/** `zoom:0@1,c2@1.3:easeInOut;x:0@0.5,1@0.62|shake=0.2`. Keys are `t@v[:ease]`; `t` may be a cue (`c2`). */
+export function parseCameraWire(raw: string | null | undefined, cues: GraphicCue[] = []): GraphicCamera | null {
+  if (!raw?.trim()) return null;
+  const table = cueTable(cues);
+  const bar = raw.indexOf('|');
+  const body = bar >= 0 ? raw.slice(0, bar) : raw;
+  const extra = bag(bar >= 0 ? raw.slice(bar + 1) : null);
+  const tracks: GraphicCamera['tracks'] = [];
+  for (const part of body.split(';')) {
+    const colon = part.indexOf(':');
+    if (colon <= 0) continue;
+    const prop = part.slice(0, colon).trim();
+    if (prop !== 'x' && prop !== 'y' && prop !== 'zoom' && prop !== 'rot') continue;
+    if (tracks.some((tr) => tr.prop === prop)) continue;
+    const range: [number, number] = prop === 'zoom' ? [1, 6] : prop === 'rot' ? [-45, 45] : [0, 1];
+    const keys = part
+      .slice(colon + 1)
+      .split(',')
+      .map((key) => {
+        const [tv, easeRaw] = key.split(':');
+        const [tRaw, vRaw] = (tv ?? '').split('@');
+        const when = timeRef(tRaw, table);
+        const v = Number(vRaw);
+        if (!when || vRaw === undefined || vRaw.trim() === '' || !Number.isFinite(v)) return null;
+        const ease = EASE.has(easeRaw ?? '') ? (easeRaw as GraphicEase) : 'easeInOut';
+        return { t: when.t, v: clampNum(v, range[0], range[1]), ease, ...(when.cue ? { cue: when.cue } : {}) };
+      })
+      .filter((key): key is NonNullable<typeof key> => key !== null)
+      .slice(0, WIRE_LIMITS.keys);
+    if (keys.length) tracks.push({ prop, keys });
+  }
+  const shake = Number(extra.shake);
+  const camera: GraphicCamera = { tracks };
+  if (extra.shake !== undefined && Number.isFinite(shake) && shake > 0) camera.shake = clampNum(shake, 0, 1);
+  return tracks.length || camera.shake ? camera : null;
+}
+
+/** `vignette=0.3;grain=0.1;haze=0.2;glow=0.3;light=300` */
+export function parseFinishWire(raw: string | null | undefined): GraphicFinish | null {
+  if (!raw?.trim()) return null;
+  const spec = bag(raw);
+  const finish: GraphicFinish = {};
+  for (const key of ['vignette', 'grain', 'haze', 'glow'] as const) {
+    const v = Number(spec[key]);
+    if (spec[key] !== undefined && spec[key] !== '' && Number.isFinite(v)) finish[key] = clampNum(v, 0, 1);
+  }
+  const light = Number(spec.light);
+  if (spec.light !== undefined && spec.light !== '' && Number.isFinite(light)) finish.light = ((light % 360) + 360) % 360;
+  return Object.keys(finish).length ? finish : null;
+}
+
+/** `kind=fade;dur=0.6`, or just `fade`. Unknown kinds become a cut. */
+export function parseTransitionWire(raw: string | null | undefined): GraphicTransition | null {
+  if (!raw?.trim()) return null;
+  const spec = bag(raw.includes('=') ? raw : `kind=${raw}`);
+  const kindRaw = (spec.kind ?? '').trim();
+  const kind = (TRANSITION_KINDS as readonly string[]).includes(kindRaw) ? (kindRaw as GraphicTransition['kind']) : 'cut';
+  const transition: GraphicTransition = { kind };
+  const dur = Number(spec.dur);
+  if (spec.dur !== undefined && spec.dur !== '' && Number.isFinite(dur)) transition.dur = clampNum(dur, 0, 2);
+  return transition;
+}
+
+/** `target@c1-c3|other@0.5-0.9`. A missing end holds until the scene ends. */
+export function parseFocusWire(raw: string | null | undefined, cues: GraphicCue[] = []): GraphicFocus[] {
+  if (!raw?.trim()) return [];
+  const table = cueTable(cues);
+  const out: GraphicFocus[] = [];
+  for (const item of raw.split('|')) {
+    if (out.length >= WIRE_LIMITS.focus) break;
+    const [targetRaw, rangeRaw] = item.split('@');
+    const target = (targetRaw ?? '').trim();
+    if (!/^[A-Za-z0-9_.-]{1,32}$/.test(target)) continue;
+    const [fromRaw, toRaw] = (rangeRaw ?? '0').split('-');
+    const from = timeRef(fromRaw, table) ?? { t: 0, cue: null };
+    const to = timeRef(toRaw, table) ?? { t: 1, cue: null };
+    const focus: GraphicFocus = { target, from: from.t, to: Math.max(from.t, to.t) };
+    if (from.cue) focus.cue = from.cue;
+    if (to.cue) focus.cueEnd = to.cue;
+    out.push(focus);
+  }
+  return out;
+}
+
+/** Wire cue phrases -> cues `c1..cN` (numbering follows the wire, empty phrases are skipped). `phrase@0.4` gives a time hint. */
+export function parseCuesWire(raw: readonly string[] | null | undefined): GraphicCue[] {
+  if (!raw?.length) return [];
+  const out: GraphicCue[] = [];
+  raw.slice(0, WIRE_LIMITS.cues).forEach((item, i) => {
+    if (typeof item !== 'string') return;
+    const hint = /@\s*(\d*\.?\d+)\s*$/.exec(item);
+    const phrase = (hint ? item.slice(0, hint.index) : item).replace(/\s+/g, ' ').trim().slice(0, 120);
+    if (!phrase) return;
+    const t = hint ? Number(hint[1]) : NaN;
+    out.push({ id: `c${i + 1}`, phrase, t: Number.isFinite(t) ? clampNum(t, 0, 1) : null });
+  });
+  return out;
+}
+
+export function parseIntentWire(raw: unknown): GraphicIntent | null {
+  if (!isRecord(raw)) return null;
+  const text = (v: unknown) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, 200) : '');
+  const intent = { understand: text(raw.understand), change: text(raw.change), takeaway: text(raw.takeaway) };
+  return intent.understand || intent.change || intent.takeaway ? intent : null;
+}
+
+/** Plan-level cast. Ids are sanitized and de-duplicated; colors must be hex; features are short tokens. */
+export function parseCastWire(raw: readonly unknown[] | null | undefined): CastMember[] {
+  if (!Array.isArray(raw)) return [];
+  const out: CastMember[] = [];
+  for (const item of raw) {
+    if (out.length >= WIRE_LIMITS.cast) break;
+    if (!isRecord(item)) continue;
+    const id = token(typeof item.id === 'string' ? item.id.trim().replace(/\s+/g, '-') : '');
+    if (!id || out.some((m) => m.id === id)) continue;
+    const body = item.body === 'robot' || item.body === 'creature' ? item.body : 'human';
+    const palette: CastMember['palette'] = {};
+    const colors = bag(typeof item.palette === 'string' ? item.palette : null);
+    for (const key of ['skin', 'hair', 'outfit', 'accent'] as const) {
+      const hex = sanitizeColor(colors[key] ?? null);
+      if (hex?.startsWith('#')) palette[key] = hex;
+    }
+    const features: Record<string, string> = {};
+    const bagged = bag(typeof item.features === 'string' ? item.features : null);
+    for (const [key, value] of Object.entries(bagged)) {
+      if (Object.keys(features).length >= 8) break;
+      const k = token(key, 16);
+      const v = token(value, 16);
+      if (k && v) features[k] = v;
+    }
+    const name = typeof item.name === 'string' ? item.name.replace(/\s+/g, ' ').trim().slice(0, 40) : '';
+    out.push({ id, body, name: name || id, palette, features });
+  }
+  return out;
+}
+
+/**
+ * Accepts a compact wire graphic or a legacy graphic that already has elements.
+ * Wire nodes are parsed one by one, so one bad node never drops the picture.
+ * Studio wire fields (stage, camera, finish, transition, focus, cues, intent) are compiled when present;
+ * a graphic without them compiles exactly as before.
+ */
 export function compileIncomingGraphic(input: unknown): unknown {
   if (!isRecord(input)) return input;
   if (Array.isArray(input.elements)) {
@@ -421,9 +855,13 @@ export function compileIncomingGraphic(input: unknown): unknown {
     return rest;
   }
   if (!Array.isArray(input.nodes)) return input;
-  const nodes = input.nodes.filter(isRecord);
-  const parsed = z.array(AiGraphicNodeSchema).safeParse(nodes);
-  return {
+  const wireIds = input.nodes.filter(isRecord).flatMap((n) => (typeof n.id === 'string' ? [n.id] : []));
+  const nodes = input.nodes
+    .filter(isRecord)
+    .map(salvageNode)
+    .filter((node): node is AiGraphicNode => node !== null);
+  const cues = parseCuesWire(Array.isArray(input.cues) ? (input.cues as unknown[]).filter((c): c is string => typeof c === 'string') : null);
+  const out: Record<string, unknown> = {
     id: input.id,
     label: input.label,
     start: input.start,
@@ -433,6 +871,23 @@ export function compileIncomingGraphic(input: unknown): unknown {
     enabled: input.enabled,
     look: input.look ?? null,
     fidelity: input.fidelity ?? null,
-    elements: parsed.success ? compileNodes(parsed.data) : [],
+    elements: compileNodes(nodes, { cues, wireIds }),
   };
+  const str = (v: unknown) => (typeof v === 'string' ? v : null);
+  const stage = parseStageWire(str(input.stage));
+  if (stage) out.stage = stage;
+  const camera = parseCameraWire(str(input.camera), cues);
+  if (camera) out.camera = camera;
+  const finish = parseFinishWire(str(input.finish));
+  if (finish) out.finish = finish;
+  const transition = parseTransitionWire(str(input.transition));
+  if (transition) out.transition = transition;
+  const ids = new Set((out.elements as GraphicElement[]).map((e) => e.id));
+  const focus = parseFocusWire(str(input.focus), cues).filter((f) => ids.has(f.target));
+  if (focus.length) out.focus = focus;
+  if (cues.length) out.cues = cues;
+  const intent = parseIntentWire(input.intent);
+  if (intent) out.intent = intent;
+  return out;
 }
+

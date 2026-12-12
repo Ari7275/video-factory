@@ -5,7 +5,7 @@ import { z } from 'zod';
  * The renderer evaluates this data. It never executes generated code.
  * Coordinates are fractions of the parent box (the frame, for root elements).
  */
-export const GraphicEaseSchema = z.enum(['linear', 'easeInOut', 'easeOut', 'spring']);
+export const GraphicEaseSchema = z.enum(['linear', 'easeInOut', 'easeOut', 'spring', 'backOut', 'expoOut', 'sineInOut']);
 export type GraphicEase = z.infer<typeof GraphicEaseSchema>;
 
 export const GraphicTrackPropSchema = z.enum(['x', 'y', 'w', 'h', 'rotation', 'scale', 'opacity', 'draw', 'along']);
@@ -25,6 +25,8 @@ export const GraphicElementTypeSchema = z.enum([
   'particles',
   'object',
   'ring',
+  /** Articulated figure. `asset` names a cast member. */
+  'character',
 ]);
 export type GraphicElementType = z.infer<typeof GraphicElementTypeSchema>;
 
@@ -33,9 +35,38 @@ export const GraphicTrackSchema = z.object({
   keys: z
     .array(z.object({ t: z.number(), v: z.number(), ease: GraphicEaseSchema }))
     .min(1)
-    .max(8),
+    .max(12),
 });
 export type GraphicTrack = z.infer<typeof GraphicTrackSchema>;
+
+const HEX = /^#[0-9a-fA-F]{6}$/;
+
+export const GraphicRoleSchema = z.enum(['subject', 'support', 'label', 'decor']);
+export type GraphicRole = z.infer<typeof GraphicRoleSchema>;
+
+/** Id of an entry in the graphic's `cues`. Compose rewrites the paired `t`/`at` from narration word timings. */
+const CueRefSchema = z.string().max(16).nullable().optional();
+
+/**
+ * One motion preset firing at scene-normalized `at` (0..1). `dur` is seconds (null uses the preset default).
+ * `stagger` (seconds) on a group's enter makes its children enter one after another.
+ */
+export const ChoreoCueSchema = z.object({
+  preset: z.string().max(24),
+  at: z.number(),
+  cue: CueRefSchema,
+  dur: z.number().nullable().optional(),
+  stagger: z.number().nullable().optional(),
+});
+export type ChoreoCue = z.infer<typeof ChoreoCueSchema>;
+
+export const ChoreoSchema = z.object({
+  enter: ChoreoCueSchema.nullable().optional(),
+  exit: ChoreoCueSchema.nullable().optional(),
+  emph: z.array(ChoreoCueSchema).max(3).optional(),
+  idle: z.string().max(24).nullable().optional(),
+});
+export type Choreo = z.infer<typeof ChoreoSchema>;
 
 export const GraphicElementSchema = z.object({
   id: z.string().max(32),
@@ -66,7 +97,7 @@ export const GraphicElementSchema = z.object({
   values: z.array(z.number()).max(8),
   labels: z.array(z.string().max(24)).max(8),
   seed: z.number().int(),
-  tracks: z.array(GraphicTrackSchema).max(6),
+  tracks: z.array(GraphicTrackSchema).max(10),
   /**
    * Relationship resolved by the spatial engine. Null keeps the element's own box.
    * See `spatial.ts` for the grammar and the coordinate system.
@@ -80,8 +111,135 @@ export const GraphicElementSchema = z.object({
   asset: z.string().max(32).nullable().optional(),
   /** How an `along` or follow link travels the path. */
   alongMode: z.enum(['forward', 'reverse', 'pingpong', 'repeat']).optional(),
+  /** -1 far background, 0 subject plane, +1 near foreground (clamped). Drives camera parallax. */
+  depth: z.number().optional(),
+  /** Intrinsic width/height. When positive, the drawing is fitted inside the box, centered. */
+  aspect: z.number().nullable().optional(),
+  /** Importance for collision checks and focus. */
+  role: GraphicRoleSchema.optional(),
+  /** Object or character variant, e.g. `moon`. */
+  variant: z.string().max(24).nullable().optional(),
+  /** Object state, e.g. `open`. */
+  state: z.string().max(24).nullable().optional(),
+  /** Label leader line toward its target. */
+  lead: z.boolean().optional(),
+  /** Character pose keys. `t` is scene-normalized (0..1). */
+  poses: z.array(z.object({ t: z.number(), pose: z.string().max(24), ease: GraphicEaseSchema, cue: CueRefSchema })).max(12).optional(),
+  /** Character expression keys. */
+  expressions: z.array(z.object({ t: z.number(), face: z.string().max(24), cue: CueRefSchema })).max(12).optional(),
+  /** Animated fill, hex only, interpolated in RGB. */
+  colors: z.array(z.object({ t: z.number(), fill: z.string().regex(HEX), cue: CueRefSchema })).max(8).optional(),
+  /** Declarative motion presets, evaluated by `evaluateChoreo`. */
+  choreo: ChoreoSchema.nullable().optional(),
 });
 export type GraphicElement = z.infer<typeof GraphicElementSchema>;
+
+export const STAGE_KITS = [
+  'space',
+  'sky',
+  'landscape',
+  'city',
+  'interior',
+  'lab',
+  'ocean',
+  'underwater',
+  'micro',
+  'abstract',
+  'studio',
+  'night-city',
+  'desert',
+  'forest',
+] as const;
+export const StageKitSchema = z.enum(STAGE_KITS);
+export type StageKit = z.infer<typeof StageKitSchema>;
+
+export const GraphicStageSchema = z.object({
+  kit: StageKitSchema,
+  time: z.enum(['day', 'dusk', 'night']).nullable().optional(),
+  seed: z.number().int().optional(),
+  /** Horizon height as a fraction of the frame (0 top .. 1 bottom). */
+  horizon: z.number().nullable().optional(),
+  /** Palette name or #rrggbb accent. */
+  palette: z.string().max(24).nullable().optional(),
+});
+export type GraphicStage = z.infer<typeof GraphicStageSchema>;
+
+export const CameraPropSchema = z.enum(['x', 'y', 'zoom', 'rot']);
+export type CameraProp = z.infer<typeof CameraPropSchema>;
+
+export const GraphicCameraSchema = z.object({
+  /** x, y: focus point in frame fractions. zoom >= 1. rot in degrees. `t` is scene-normalized. */
+  tracks: z
+    .array(
+      z.object({
+        prop: CameraPropSchema,
+        keys: z.array(z.object({ t: z.number(), v: z.number(), ease: GraphicEaseSchema, cue: CueRefSchema })).min(1).max(12),
+      }),
+    )
+    .max(4),
+  /** 0..1 handheld shake amplitude. */
+  shake: z.number().nullable().optional(),
+});
+export type GraphicCamera = z.infer<typeof GraphicCameraSchema>;
+
+export const GraphicFinishSchema = z.object({
+  vignette: z.number().optional(),
+  grain: z.number().optional(),
+  haze: z.number().optional(),
+  glow: z.number().optional(),
+  /** Key light direction in degrees (0 = from the right, 90 = from below, 270 = from above). */
+  light: z.number().optional(),
+});
+export type GraphicFinish = z.infer<typeof GraphicFinishSchema>;
+
+export const TRANSITION_KINDS = ['cut', 'fade', 'push', 'zoom', 'iris', 'wipe', 'match'] as const;
+export const GraphicTransitionSchema = z.object({
+  kind: z.enum(TRANSITION_KINDS),
+  /** Seconds. */
+  dur: z.number().nullable().optional(),
+});
+export type GraphicTransition = z.infer<typeof GraphicTransitionSchema>;
+
+export const GraphicFocusSchema = z.object({
+  target: z.string().max(32),
+  from: z.number(),
+  to: z.number(),
+  cue: z.string().max(16).nullable().optional(),
+  cueEnd: z.string().max(16).nullable().optional(),
+});
+export type GraphicFocus = z.infer<typeof GraphicFocusSchema>;
+
+export const GraphicCueSchema = z.object({
+  id: z.string().max(16),
+  phrase: z.string().max(120),
+  t: z.number().nullable().optional(),
+});
+export type GraphicCue = z.infer<typeof GraphicCueSchema>;
+
+export const GraphicIntentSchema = z.object({
+  understand: z.string().max(200),
+  change: z.string().max(200),
+  takeaway: z.string().max(200),
+});
+export type GraphicIntent = z.infer<typeof GraphicIntentSchema>;
+
+/** A recurring character. Scenes reference it with a `character` element whose `asset` is the id. */
+export const CastMemberSchema = z.object({
+  id: z.string().regex(/^[A-Za-z0-9_-]{1,24}$/),
+  body: z.enum(['human', 'robot', 'creature']),
+  name: z.string().max(40),
+  palette: z
+    .object({
+      skin: z.string().regex(HEX).nullable().optional(),
+      hair: z.string().regex(HEX).nullable().optional(),
+      outfit: z.string().regex(HEX).nullable().optional(),
+      accent: z.string().regex(HEX).nullable().optional(),
+    })
+    .default({}),
+  /** Generic style knobs, e.g. hair=short, glasses=1. Values are short tokens. */
+  features: z.record(z.string().max(16), z.string().max(16)).default({}),
+});
+export type CastMember = z.infer<typeof CastMemberSchema>;
 
 export const GraphicSchema = z.object({
   id: z.string().max(32),
@@ -98,17 +256,34 @@ export const GraphicSchema = z.object({
   look: z.enum(['editorial', 'scientific', 'cinematic', 'infographic', 'minimal', 'product', 'playful']).nullable().optional(),
   /** What kind of accuracy the picture claims. */
   fidelity: z.enum(['conceptual', 'geometric', 'quantitative', 'illustrative']).nullable().optional(),
-  elements: z.array(GraphicElementSchema).max(48),
+  elements: z.array(GraphicElementSchema).max(80),
+  /** Layered environment behind the elements. */
+  stage: GraphicStageSchema.nullable().optional(),
+  /** Keyframed camera over the world (stage layers and elements, with parallax by depth). */
+  camera: GraphicCameraSchema.nullable().optional(),
+  /** Atmosphere pass over the picture. */
+  finish: GraphicFinishSchema.nullable().optional(),
+  /** How this graphic arrives from the previous one. */
+  transition: GraphicTransitionSchema.nullable().optional(),
+  /** Dim everything except `target` between `from` and `to` (scene-normalized). */
+  focus: z.array(GraphicFocusSchema).max(6).optional(),
+  /** Narration phrases that motion can be anchored to. `t` is scene-normalized, resolved at compose time. */
+  cues: z.array(GraphicCueSchema).max(12).optional(),
+  /** The planner's reasoning for this picture. */
+  intent: GraphicIntentSchema.nullable().optional(),
+  /** Reserved. */
+  source: z.unknown().optional(),
 });
 export type Graphic = z.infer<typeof GraphicSchema>;
 
 export const TimelineGraphicSchema = GraphicSchema.omit({ start: true, end: true }).extend({
   fromFrame: z.number().int().nonnegative(),
   durationInFrames: z.number().int().positive(),
+  /** Frames this graphic starts before `fromFrame` so a transition can overlap the previous one. */
+  leadInFrames: z.number().int().nonnegative().optional(),
 });
 export type TimelineGraphic = z.infer<typeof TimelineGraphicSchema>;
 
-const HEX = /^#[0-9a-fA-F]{6}$/;
 const LINEAR = /^linear\(\s*(-?\d{1,3})\s*,\s*(#[0-9a-fA-F]{6})\s*,\s*(#[0-9a-fA-F]{6})(?:\s*,\s*(#[0-9a-fA-F]{6}))?\s*\)$/;
 const RADIAL = /^radial\(\s*(#[0-9a-fA-F]{6})\s*,\s*(#[0-9a-fA-F]{6})(?:\s*,\s*(#[0-9a-fA-F]{6}))?\s*\)$/;
 const PATH_COMMANDS = /^[MmLlHhVvCcQqSsTtAaZz0-9eE,.\-\s]+$/;
@@ -143,6 +318,12 @@ export function graphicEase(kind: GraphicEase, t: number): number {
   if (kind === 'linear') return x;
   if (kind === 'easeOut') return 1 - (1 - x) ** 3;
   if (kind === 'spring') return 1 - Math.exp(-6 * x) * Math.cos(x * 7.5);
+  if (kind === 'backOut') {
+    const c = 1.70158;
+    return 1 + (c + 1) * (x - 1) ** 3 + c * (x - 1) ** 2;
+  }
+  if (kind === 'expoOut') return x >= 1 ? 1 : 1 - 2 ** (-10 * x);
+  if (kind === 'sineInOut') return -(Math.cos(Math.PI * x) - 1) / 2;
   return x < 0.5 ? 4 * x * x * x : 1 - (-2 * x + 2) ** 3 / 2;
 }
 

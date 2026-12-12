@@ -1,3 +1,4 @@
+import { assertWithinInputBudget } from './guard';
 import {
   AiProviderError,
   type AiProvider,
@@ -25,8 +26,12 @@ export class MockProvider implements AiProvider {
   }
 
   async generateStructured<T>(req: StructuredRequest<T>): Promise<StructuredResult<T>> {
+    assertWithinInputBudget(req);
+    await req.beforeAttempt?.(1);
     this.calls.push(req.prompt);
     const parsed = req.schema.safeParse(this.respond(req.prompt, req.schemaName));
+    const now = new Date().toISOString();
+    await req.onAttempt?.({ attempt: 1, startedAt: now, completedAt: now, durationMs: 0, status: parsed.success ? 'success' : 'failure', errorCategory: parsed.success ? null : 'INVALID_OUTPUT', usage: null, providerSessionId: null });
     if (!parsed.success) throw new AiProviderError('INVALID_OUTPUT', parsed.error.message);
     return { data: parsed.data, raw: JSON.stringify(parsed.data), provider: this.id, model: null, durationMs: 0, attempts: 1 };
   }

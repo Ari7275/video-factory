@@ -1,7 +1,7 @@
 import { z } from 'zod';
-import { GraphicSchema } from './graphics';
+import { CastMemberSchema, GraphicSchema } from './graphics';
 import { SoundEffectKindSchema } from './plan';
-import { AiGraphicWireSchema } from './semantic';
+import { AiCastWireSchema, AiStudioGraphicWireSchema } from './semantic';
 import { OPERATION_IDS, ResolvedLanguageSchema, type OperationId } from './settings';
 
 const [firstOperation, ...restOperations] = OPERATION_IDS;
@@ -128,6 +128,8 @@ export const StudioPlanSchema = z.object({
   /** Semantic scenes compiled for the existing graphics renderer. Empty for offline title cards. */
   graphics: z.array(GraphicSchema).max(24).default([]),
   soundEffects: z.array(z.object({ at: z.number().nonnegative(), kind: SoundEffectKindSchema })).max(16).default([]),
+  /** Recurring characters, referenced by `character` elements (`asset` = id). Missing on older plans. */
+  cast: z.array(CastMemberSchema).max(4).optional(),
 });
 export type StudioPlan = z.infer<typeof StudioPlanSchema>;
 
@@ -135,11 +137,12 @@ export type StudioPlan = z.infer<typeof StudioPlanSchema>;
 export const StudioProviderSceneSchema = z.object({
   id: z.string().regex(/^[A-Za-z0-9_-]{1,32}$/),
   title: z.string().max(120),
+  /** May be empty (a silent scene), for example when the video has no narration. */
   spokenText: z.string().max(800),
   purpose: z.string().max(200),
   durationSec: z.number(),
   sourceRefs: z.array(z.string().max(128)).max(8),
-  graphic: AiGraphicWireSchema.nullable(),
+  graphic: AiStudioGraphicWireSchema.nullable(),
 });
 export type StudioProviderScene = z.infer<typeof StudioProviderSceneSchema>;
 
@@ -151,6 +154,8 @@ export const StudioProviderPlanSchema = z.object({
   scenes: z.array(StudioProviderSceneSchema).min(1).max(12),
   music: z.boolean(),
   soundEffects: z.array(z.object({ at: z.number(), kind: SoundEffectKindSchema })).max(12),
+  /** Recurring characters. Older provider outputs have none. */
+  cast: z.array(AiCastWireSchema).max(4).optional(),
 });
 export type StudioProviderPlan = z.infer<typeof StudioProviderPlanSchema>;
 

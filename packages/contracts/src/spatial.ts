@@ -20,9 +20,10 @@
  * dx and dy are fractions of the parent box, in the parent's local axes.
  */
 
+import { cameraMatrix, choreoContext, evaluateChoreo, hasChoreo, DEFAULT_SCENE_SEC, type CameraState, type ChoreoState } from './choreography';
 import { sampleTrack, type GraphicElement, type GraphicTrackProp } from './graphics';
-import { objectAnchors } from './objects';
-import { measurePath, pointAlong, type PathTravel } from './path-geometry';
+import { objectAnchors, objectAspect } from './objects';
+import { measurePath, pointAlong, shapeAspect, type PathTravel } from './path-geometry';
 
 export type Link =
   | { kind: 'attach' | 'label'; target: string; anchor: string; dx: number; dy: number; selfAnchor: string }
@@ -178,10 +179,66 @@ export interface ResolvedNode {
   scale: number;
   opacity: number;
   draw: number;
-  /** Axis-aligned bounds in frame pixels. */
+  /**
+   * Axis-aligned bounds in frame pixels. With `opts.camera` these are on-screen bounds (camera and parallax
+   * applied) and a wipe clips them to the revealed part.
+   */
   frame: { x: number; y: number; w: number; h: number };
-  /** World-space anchor positions. */
+  /** World-space anchor positions (before the camera). */
   anchors: Record<string, { x: number; y: number }>;
+  /** Choreography glow (0..1). Present only for elements with choreography. */
+  glow?: number;
+  /** Choreography clip or text reveal. Present only for elements with choreography. */
+  reveal?: number;
+  revealMode?: ChoreoState['revealMode'];
+  /**
+   * Choreography per-axis scale (unfold, bounce squash), applied around the box center after `scale`.
+   * Present only for elements with choreography. Renderers must multiply it in, or the motion is lost.
+   */
+  sx?: number;
+  sy?: number;
+  /** Effective depth (own, else inherited from the parent). Present only when some depth is set. */
+  depth?: number;
+}
+
+export interface ResolveOptions {
+  /** Scene length in seconds, for choreography timing. Defaults to 8. */
+  sceneSec?: number;
+  /** World camera. When given, `frame` bounds are screen positions including parallax by depth. */
+  camera?: CameraState;
+}
+
+/** Largest box of `aspect` (w/h) inside w x h, centered. */
+export function fitAspect(x: number, y: number, w: number, h: number, aspect: number): { x: number; y: number; w: number; h: number } {
+  if (!(aspect > 0) || !(w > 0) || !(h > 0)) return { x, y, w, h };
+  if (w / h > aspect) {
+    const fw = h * aspect;
+    return { x: x + (w - fw) / 2, y, w: fw, h };
+  }
+  const fh = w / aspect;
+  return { x, y: y + (h - fh) / 2, w, h: fh };
+}
+
+/** The size an element settles at: the latest key of its `w`/`h` track, else the static value. */
+export function restingFraction(el: Pick<GraphicElement, 'w' | 'h' | 'tracks'>, prop: 'w' | 'h'): number {
+  let best: { t: number; v: number } | null = null;
+  for (const tr of el.tracks) {
+    if (tr.prop !== prop) continue;
+    for (const k of tr.keys) if (!best || k.t >= best.t) best = k;
+  }
+  return best ? best.v : el[prop];
+}
+
+/**
+ * Intrinsic width/height the element's drawing keeps, or null to fill its box. An explicit `aspect`
+ * wins; a known procedural object uses its drawing's aspect; an ellipse or ring authored with
+ * near-equal fractions is a circle. Decided from the resting size, so it never flips mid-animation.
+ * The renderer and the resolver must use this same rule, so anchors sit on the drawn shape.
+ */
+export function intrinsicAspect(el: Pick<GraphicElement, 'type' | 'w' | 'h' | 'tracks' | 'aspect' | 'asset'>): number | null {
+  if (el.type === 'line' || el.type === 'arrow') return null;
+  const explicit = el.aspect != null && el.aspect > 0 ? el.aspect : el.type === 'object' ? objectAspect(el.asset) : null;
+  return shapeAspect(el.type, restingFraction(el, 'w'), restingFraction(el, 'h'), explicit);
 }
 
 function track(el: GraphicElement, prop: GraphicTrackProp, t: number, fallback: number) {
@@ -259,8 +316,12 @@ function boundsOf(m: Mat, w: number, h: number) {
  * Resolves every element at animation time `t` (0..1) in a frame of `width` by `height` pixels.
  * Invalid relationships stay in the result with `valid: false` and are not given a fallback position.
  */
-export function resolveElements(elements: GraphicElement[], t: number, width: number, height: number): Map<string, ResolvedNode> {
+export function resolveElements(elements: GraphicElement[], t: number, width: number, height: number, opts?: ResolveOptions): Map<string, ResolvedNode> {
   const byId = new Map(elements.map((e) => [e.id, e]));
+  const sceneSec = opts?.sceneSec && opts.sceneSec > 0 ? opts.sceneSec : DEFAULT_SCENE_SEC;
+  const choreoCtx = elements.some(hasChoreo) ? choreoContext(elements) : null;
+  const anyDepth = elements.some((e) => e.depth !== undefined);
+  const depthOf = new Map<string, number>();
   const { order, invalid } = orderElements(elements);
   const out = new Map<string, ResolvedNode>();
   const matrix = new Map<string, Mat>();
@@ -314,8 +375,12 @@ export function resolveElements(elements: GraphicElement[], t: number, width: nu
     }
     let rotation = track(el, 'rotation', t, el.rotation);
     let scale = track(el, 'scale', t, 1);
-    const opacity = Math.min(1, Math.max(0, track(el, 'opacity', t, el.opacity)));
-    const draw = track(el, 'draw', t, 1);
+    let opacity = Math.min(1, Math.max(0, track(el, 'opacity', t, el.opacity)));
+    let draw = track(el, 'draw', t, 1);
+    const intrinsic = directed ? null : intrinsicAspect(el);
+    if (intrinsic !== null && w > 0 && h > 0) {
+      ({ x, y, w, h } = fitAspect(x, y, w, h, intrinsic));
+    }
     const parsed = parseLink(el.link);
     if (!parsed.ok) {
       fail(el, parsed.error);
@@ -347,8 +412,8 @@ export function resolveElements(elements: GraphicElement[], t: number, width: nu
       rotation = 0;
       scale = 1;
     }
-    const localMatrix = () => {
-      const rs = mul(around(w / 2, h / 2, { a: Math.cos((rotation * Math.PI) / 180), b: Math.sin((rotation * Math.PI) / 180), c: -Math.sin((rotation * Math.PI) / 180), d: Math.cos((rotation * Math.PI) / 180), e: 0, f: 0 }), around(w / 2, h / 2, { a: scale, b: 0, c: 0, d: scale, e: 0, f: 0 }));
+    const localMatrix = (sx = 1, sy = 1) => {
+      const rs = mul(around(w / 2, h / 2, { a: Math.cos((rotation * Math.PI) / 180), b: Math.sin((rotation * Math.PI) / 180), c: -Math.sin((rotation * Math.PI) / 180), d: Math.cos((rotation * Math.PI) / 180), e: 0, f: 0 }), around(w / 2, h / 2, { a: scale * sx, b: 0, c: 0, d: scale * sy, e: 0, f: 0 }));
       return { rs, world: mul(parentM, mul(translate(x, y), rs)) };
     };
     if (parsed.link && parsed.link.kind !== 'connect' && !(parsed.link.kind === 'follow' && parsed.link.spread)) {
@@ -427,13 +492,45 @@ export function resolveElements(elements: GraphicElement[], t: number, width: nu
       rotation = 0;
       scale = 1;
     }
-    if (![x, y, w, h, rotation, scale, opacity, draw].every(finite)) {
+    const ctx = choreoCtx?.get(el.id);
+    const choreo = el.choreo || ctx?.inheritedEnter || ctx?.staggerGroup ? evaluateChoreo(el, t * sceneSec, sceneSec, ctx) : null;
+    let sx = 1;
+    let sy = 1;
+    if (choreo) {
+      opacity *= choreo.opacity;
+      draw *= choreo.draw;
+      if (parsed.link?.kind === 'connect') {
+        x += choreo.dx * Math.abs(w);
+        y += choreo.dy * Math.abs(h);
+      } else {
+        x += choreo.dx * w;
+        y += choreo.dy * h;
+        scale *= choreo.scale;
+        rotation += choreo.rot;
+        sx = choreo.sx;
+        sy = choreo.sy;
+      }
+    }
+    if (![x, y, w, h, rotation, scale, opacity, draw, sx, sy].every(finite)) {
       fail(el, 'Non-finite geometry');
       continue;
     }
-    const { world } = localMatrix();
+    const { world } = localMatrix(sx, sy);
     const sizeW = Math.abs(w);
     const sizeH = Math.abs(h);
+    const depth = el.depth !== undefined && Number.isFinite(el.depth) ? Math.min(1, Math.max(-1, el.depth)) : el.parent ? depthOf.get(el.parent) : undefined;
+    if (depth !== undefined) depthOf.set(el.id, depth);
+    // Visible part of the box: a wipe clips it. The camera maps world pixels to the screen.
+    let clip = { x: 0, y: 0, w: sizeW, h: sizeH };
+    if (choreo && choreo.reveal < 1 && (choreo.revealMode === 'l' || choreo.revealMode === 'r' || choreo.revealMode === 'u' || choreo.revealMode === 'd')) {
+      const r = Math.max(0, choreo.reveal);
+      const horizontal = choreo.revealMode === 'l' || choreo.revealMode === 'r';
+      const cw = horizontal ? sizeW * r : sizeW;
+      const ch = horizontal ? sizeH : sizeH * r;
+      clip = { x: choreo.revealMode === 'l' ? sizeW - cw : 0, y: choreo.revealMode === 'u' ? sizeH - ch : 0, w: cw, h: ch };
+    }
+    const screen = opts?.camera ? mul(cameraMatrix(opts.camera, width, height, depth ?? 0), world) : world;
+    const frame = clip.x === 0 && clip.y === 0 && clip.w === sizeW && clip.h === sizeH ? boundsOf(screen, sizeW, sizeH) : boundsOf(mul(screen, translate(clip.x, clip.y)), clip.w, clip.h);
     const names = new Set<string>([...Object.keys(ANCHORS), ...Object.keys(objectAnchors(el.asset))]);
     for (const part of (el.anchors ?? '').split(';')) {
       const key = part.split('=')[0]?.trim();
@@ -466,8 +563,10 @@ export function resolveElements(elements: GraphicElement[], t: number, width: nu
       scale,
       opacity,
       draw,
-      frame: boundsOf(world, sizeW, sizeH),
+      frame,
       anchors,
+      ...(choreo ? { glow: choreo.glow, reveal: choreo.reveal, revealMode: choreo.revealMode, sx, sy } : {}),
+      ...(anyDepth ? { depth: depth ?? 0 } : {}),
     });
   }
   for (const el of elements) {

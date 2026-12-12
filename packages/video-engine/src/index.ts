@@ -16,3 +16,4 @@ export * from './studio/local-plan';
 export * from './studio/compile';
 export * from './studio/align';
 export * from './studio/provider-plan';
+export * from './layout';

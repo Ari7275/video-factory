@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { AnimationIntensitySchema, AspectRatioSchema, EditingStyleSchema, ResolvedLanguageSchema } from './settings';
-import { TimelineGraphicSchema } from './graphics';
+import { CastMemberSchema, TimelineGraphicSchema } from './graphics';
 import { ColorGradeSchema, IconNameSchema, MotionSceneTypeSchema, PlacementSchema, SoundEffectKindSchema, TransitionStyleSchema } from './plan';
 
 export const CutSegmentSchema = z.object({
@@ -51,6 +51,16 @@ export const CaptionPageSchema = z.object({
   fromFrame: z.number().int(),
   toFrame: z.number().int(),
   tokens: z.array(CaptionTokenSchema),
+  /**
+   * Where the page sits and how many lines it measured (safe-area.ts layoutCaptionPage).
+   * Missing on timelines written before Phase 7: the renderer then uses the bottom anchor.
+   */
+  layout: z
+    .object({
+      anchor: z.enum(['bottom', 'top', 'raised']),
+      lines: z.number().int().min(1).max(2),
+    })
+    .optional(),
 });
 export type CaptionPage = z.infer<typeof CaptionPageSchema>;
 
@@ -85,6 +95,8 @@ export const TimelineSchema = z.object({
   overlays: z.array(MotionSceneSchema),
   /** Declarative diagrams. Missing on timelines written before the motion engine. */
   graphics: z.array(TimelineGraphicSchema).default([]),
+  /** Recurring characters drawn by `character` elements. Missing on older timelines. */
+  cast: z.array(CastMemberSchema).max(4).optional(),
   /** single, split screen, or picture-in-picture of the same footage. */
   layout: z.enum(['single', 'split', 'pip']).default('single'),
   transition: z.object({ style: TransitionStyleSchema, fadeInOut: z.boolean() }),

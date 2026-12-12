@@ -3,6 +3,9 @@
  * They are optional. A graphic with no look keeps the previous renderer.
  */
 
+// The paint allowlist lives next to the looks that use it, and is exported through this module.
+export * from './paint';
+
 export const GRAPHIC_LOOKS = ['editorial', 'scientific', 'cinematic', 'infographic', 'minimal', 'product', 'playful'] as const;
 export type GraphicLookId = (typeof GRAPHIC_LOOKS)[number];
 
@@ -168,4 +171,19 @@ export function lookGuide(): string {
     const look = LOOKS[id];
     return `${id}: ${look.label}. Surface ${look.background}, ink ${look.ink}, accent ${look.accent}. ${look.shadow === 'none' ? 'No glow.' : 'Soft elevation only.'} Density ${look.density}.`;
   }).join('\n');
+}
+
+/**
+ * Converts a look's `shadow` (box-shadow syntax: `x y blur [spread] color`) into a CSS
+ * `drop-shadow()` filter. A drop shadow follows the drawn alpha (ellipses, objects,
+ * outlines) instead of the rectangular element box. `strength` scales the offset and
+ * blur. Returns null for `none` or an unrecognized value.
+ */
+export function shadowFilter(shadow: string | null | undefined, strength = 1): string | null {
+  if (!shadow || shadow === 'none') return null;
+  const m = /^\s*(-?\d+(?:\.\d+)?)(?:px)?\s+(-?\d+(?:\.\d+)?)(?:px)?\s+(\d+(?:\.\d+)?)(?:px)?(?:\s+-?\d+(?:\.\d+)?(?:px)?)?\s+(rgba?\([\d.,\s]+\)|#[0-9a-fA-F]{3,8})\s*$/.exec(shadow);
+  if (!m) return null;
+  const k = Number.isFinite(strength) && strength > 0 ? strength : 1;
+  const px = (v: string) => `${Math.round(Number(v) * k * 100) / 100}px`;
+  return `drop-shadow(${px(m[1])} ${px(m[2])} ${px(m[3])} ${m[4].replace(/\s+/g, '')})`;
 }

@@ -7,7 +7,7 @@ import '@fontsource/rubik/700.css';
 import '@fontsource/rubik/800.css';
 import { continueRender, delayRender } from 'remotion';
 
-const FONT_FACES = ['400 1em Heebo', '700 1em Heebo', '800 1em Heebo', '700 1em Rubik', '800 1em Rubik', '500 1em Rubik'];
+const FONT_FACES = ['400 1em Heebo', '500 1em Heebo', '700 1em Heebo', '800 1em Heebo', '700 1em Rubik', '800 1em Rubik', '500 1em Rubik'];
 const SAMPLE = 'Aa אבג 123';
 
 let loading: Promise<void> | null = null;

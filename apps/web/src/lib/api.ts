@@ -87,6 +87,9 @@ export const api = {
   generateStudio: (id: string) => request<JobDto>('POST', `/api/projects/${id}/studio/generate`),
   studioPlan: (versionId: string) => request<StudioPlanDto>('GET', `/api/versions/${versionId}/studio-plan`),
   saveStudioPlan: (versionId: string, plan: StudioPlan) => request<JobDto>('PUT', `/api/versions/${versionId}/studio-plan`, { plan }),
+  /** New version from the saved (or given) storyboard. Never calls an AI model. */
+  rerenderStudio: (versionId: string, review: 'none' | 'deterministic', plan?: StudioPlan) =>
+    request<JobDto>('POST', `/api/versions/${versionId}/studio/rerender`, plan ? { review, plan } : { review }),
   revise: (id: string, instructions: string, baseVersionId?: string) =>
     request<JobDto>('POST', `/api/projects/${id}/revisions`, { instructions, baseVersionId }),
   transcript: (id: string, versionId?: string) =>

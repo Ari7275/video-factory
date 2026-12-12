@@ -1,4 +1,4 @@
-import type { StageName } from '@vf/contracts';
+import { AI_TOKEN_LIMITS, type StageName } from '@vf/contracts';
 import { AiProviderError, type AiProvider, type AttemptObservation, type StructuredRequest, type StructuredResult } from '@vf/ai-provider';
 import type { StageContext } from './types';
 
@@ -45,10 +45,29 @@ export function claimAiCall(used: number, max: number): number {
 export async function runStructured<T>(ctx: StageContext, session: AiSession, stage: StageName, provider: AiProvider, req: StructuredRequest<T>): Promise<StructuredResult<T>> {
   return provider.generateStructured({
     ...req,
+    maxInputTokens: req.maxInputTokens ?? AI_TOKEN_LIMITS.perCallInput,
     beforeAttempt: async () => {
       await ctx.usage.guardQuota();
+      await guardJobTokens(ctx.usage, ctx.job.id);
       session.calls.n = claimAiCall(session.calls.n, ctx.app.maxAiInvocationsPerJob);
     },
     onAttempt: (obs) => session.record(stage, provider.id, obs),
   });
+}
+
+/** Applies the per-job token ceiling when the usage service supports it (the real one does). */
+export async function guardJobTokens(usage: object, jobId: string, limit: number = AI_TOKEN_LIMITS.perJobInput): Promise<void> {
+  const guard = (usage as { guardJobTokens?: (jobId: string, limit: number) => Promise<void> }).guardJobTokens;
+  if (typeof guard === 'function') await guard.call(usage, jobId, limit);
+}
+
+/** Calls a job already made, so a retry continues the same budget instead of starting over. */
+export async function initialCallCount(usage: object, jobId: string): Promise<number> {
+  const count = (usage as { callsForJob?: (jobId: string) => Promise<number> }).callsForJob;
+  if (typeof count !== 'function') return 0;
+  try {
+    return Math.max(0, await count.call(usage, jobId));
+  } catch {
+    return 0;
+  }
 }

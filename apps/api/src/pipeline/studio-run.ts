@@ -1,11 +1,13 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { copyFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { DataSource } from 'typeorm';
 import {
+  DeterministicIssueSchema,
   StudioAssetSchema,
   StudioBriefSchema,
+  StudioReviewModeSchema,
   StudioPlanSchema,
   StudioSectionsDocumentSchema,
   StudioSectionSchema,
@@ -19,8 +21,10 @@ import {
   type StudioPlan,
   type StudioSection,
   type StudioTimings,
+  type DeterministicIssue,
+  type StudioReviewMode,
 } from '@vf/contracts';
-import { AiProviderError, type AttemptObservation } from '@vf/ai-provider';
+import { AiProviderError, type AiProvider, type AttemptObservation } from '@vf/ai-provider';
 import {
   concatAudio,
   convertToWav,
@@ -45,11 +49,11 @@ import {
   type MediaTools,
 } from '@vf/media-processing';
 import { isModelPresent, modelPath, transcribeWithWhisper } from '@vf/transcription';
-import { alignScriptToSpeech, compileStudioTimeline, getBundle, motionLibraryHash, planStudioLocal, planStudioWithProvider, renderTimelineVideo } from '@vf/video-engine';
-import { claimAiCall } from './ai-session';
+import { StudioPlanIngestError, alignScriptToSpeech, compileStudioTimeline, getBundle, motionLibraryHash, planStudioLocal, planStudioWithProvider, renderTimelineVideo } from '@vf/video-engine';
+import { claimAiCall, guardJobTokens } from './ai-session';
 import { reviewStudioPicture } from './studio-review';
 import type { UsageService } from '../usage/usage.service';
-import { ProjectEntity, RenderJobEntity, VideoVersionEntity, type ProcessingStageEntity } from '../entities';
+import { ProcessingStageEntity, ProjectEntity, RenderJobEntity, VideoVersionEntity } from '../entities';
 import { CancelledError, StageError } from '../common/errors';
 import { hashObject } from '../common/hash';
 import type { WorkspaceService } from '../common/workspace.service';
@@ -163,10 +167,12 @@ export async function runStudioJob(args: StudioRunArgs): Promise<void> {
   const brief = await readBrief(ws, project.id);
   const assets = await readAssets(ws, project.id);
   const overridePath = path.join(ws.versionDir(project.id, version.id), 'studio-plan.override.json');
+  const reviewMode = await readReviewMode(path.join(ws.versionDir(project.id, version.id), STUDIO_RERENDER_FILE));
+  if (reviewMode !== 'ai') await args.log(null, 'info', reviewMode === 'none' ? 'Rendering again without a review. No AI model will be called.' : 'Rendering again with checks on this computer only. No AI model will be called.');
 
   const ingested = await run(
     'studio_ingest',
-    1,
+    STUDIO_STAGE_VERSIONS.ingest,
     {
       brief,
       assets: assets.map((asset) => ({ id: asset.id, sha256: asset.sha256, kind: asset.kind, role: asset.role })),
@@ -185,13 +191,15 @@ export async function runStudioJob(args: StudioRunArgs): Promise<void> {
 
   const planned = await run(
     'studio_plan',
-    2,
+    STUDIO_STAGE_VERSIONS.plan,
     {
       sections: ingested.hash,
       brief,
       title: project.name,
       prompt: hashText(readFileSync(path.join(ws.promptsDir, 'studio-plan.md'), 'utf8')),
       override: existsSync(overridePath) ? await fileHash(overridePath) : null,
+      // The plan's operations follow the captions switch.
+      captions: version.settings.operations.captions !== 'off',
     },
     async (dir) => {
       const sections = StudioSectionsDocumentSchema.parse(JSON.parse(await readFile(path.join(ingested.dir, 'sections.json'), 'utf8')));
@@ -204,6 +212,8 @@ export async function runStudioJob(args: StudioRunArgs): Promise<void> {
         provider = 'edited';
         illustrated = plan.graphics.length;
         await args.log('studio_plan', 'info', 'Using your scene edits. No AI model was called.');
+      } else if (reviewMode !== 'ai') {
+        throw new StageError('STUDIO_PLAN_MISSING', 'This re-render has no saved storyboard to use.', 'Re-render from a finished version, or make the video again.', false);
       } else if (brief.planning === 'provider') {
         const appSettings = await settings.get();
         const cap = studioCallCap(brief.intelligence, appSettings.maxAiInvocationsPerJob);
@@ -227,6 +237,7 @@ export async function runStudioJob(args: StudioRunArgs): Promise<void> {
             maxAttempts: 2,
             beforeAttempt: async () => {
               await args.usage.guardQuota();
+              await guardJobTokens(args.usage, job.id);
               args.aiCalls.n = claimAiCall(args.aiCalls.n, cap);
             },
             onAttempt: (obs) => recordCall(args, 'studio_plan', model.id, appSettings, obs),
@@ -234,11 +245,7 @@ export async function runStudioJob(args: StudioRunArgs): Promise<void> {
           });
           plan = result.plan;
         } catch (error) {
-          if (error instanceof AiProviderError) {
-            throw new StageError(error.code, error.message, error.hint, error.retryable);
-          }
-          const message = error instanceof Error ? error.message : 'The planner response could not be used.';
-          throw new StageError('STUDIO_PLAN_INVALID', message, 'Try the video again. A failed attempt still counts toward the budget.', true);
+          throw studioPlanFailure(error);
         }
         provider = 'provider';
         illustrated = plan.graphics.length;
@@ -254,6 +261,7 @@ export async function runStudioJob(args: StudioRunArgs): Promise<void> {
           mode: brief.mode,
           music: brief.music,
           recordingDurationSec: recording ? Math.max(...sections.sections.map((section) => section.endSec ?? 0)) : null,
+          captions: version.settings.operations.captions !== 'off',
         });
         plan = result.plan;
         truncated = result.truncated;
@@ -275,11 +283,25 @@ export async function runStudioJob(args: StudioRunArgs): Promise<void> {
     },
   );
 
+  // Narration depends only on the spoken words, not on the pictures. Keying on the whole plan made every
+  // re-render or graphics edit synthesize the voice again (minutes with Chatterbox, and a different take).
+  const spokenPlan = StudioPlanSchema.parse(JSON.parse(await readFile(path.join(planned.dir, 'studio-plan.json'), 'utf8')));
   const narrated = await run(
     'studio_narrate',
-    3,
-    { plan: planned.hash, voice: brief.voice, rate: brief.rate, narration: brief.narration, speechEngine: brief.speechEngine, assets: assets.map((asset) => asset.sha256), whisper: brief.narration === 'system' ? app.whisperModel : null },
-    async (dir, note) => narrate({
+    STUDIO_STAGE_VERSIONS.narrate,
+    { speech: narrationKey(spokenPlan, brief.narration), transcript: brief.narration === 'recording' ? ingested.hash : null, voice: brief.voice, rate: brief.rate, narration: brief.narration, speechEngine: brief.speechEngine, assets: assets.map((asset) => asset.sha256), whisper: brief.narration === 'system' ? app.whisperModel : null },
+    async (dir, note) => {
+      const earlier = await findEarlierNarration(args.db, ws, project.id, narrationKey(spokenPlan, brief.narration), {
+        voice: brief.voice,
+        rate: brief.rate,
+        narration: brief.narration,
+        speechEngine: brief.speechEngine,
+      });
+      if (earlier) {
+        await args.log('studio_narrate', 'info', 'Reusing the narration already recorded for these exact words.');
+        return copyNarration(earlier, dir);
+      }
+      return narrate({
       dir,
       tools,
       brief,
@@ -291,20 +313,23 @@ export async function runStudioJob(args: StudioRunArgs): Promise<void> {
       signal,
       note,
       log: (message) => args.log('studio_narrate', 'info', message),
-    }),
+      });
+    },
     (outputs, dir) => outputs.audioFile === null || existsSync(path.join(dir, String(outputs.audioFile))),
-    (outputs) => (outputs.mode === 'silent' ? 'No narration. The words stay on screen.' : outputs.mode === 'track' ? 'Using your recording as the voice.' : `Spoke on this computer${outputs.voice ? ` with ${outputs.voice}` : ''}.`),
+    (outputs) => ('reused' in outputs && outputs.reused ? `Reused the narration already recorded for these words${outputs.voice ? ` (${outputs.voice})` : ''}. Nothing was spoken again.` : outputs.mode === 'silent' ? 'No narration. The words stay on screen.' : outputs.mode === 'track' ? 'Using your recording as the voice.' : `Spoke on this computer${outputs.voice ? ` with ${outputs.voice}` : ''}.`),
   );
 
   const composed = await run(
     'studio_compose',
-    2,
+    STUDIO_STAGE_VERSIONS.compose,
     {
       plan: planned.hash,
       narration: narrated.hash,
       aspect: version.settings.aspectRatio,
       style: version.settings.style,
       intensity: version.settings.animationIntensity,
+      // Burned-in captions follow the switch, and compile reads it from the settings.
+      captions: version.settings.operations.captions,
       music: brief.music,
       audience: brief.audience,
     },
@@ -345,6 +370,7 @@ export async function runStudioJob(args: StudioRunArgs): Promise<void> {
         narration: mix ? [{ src: mix, startSec: 0, durationSec }] : [],
       };
       await writeJson(dir, 'timeline.json', compiled.timeline);
+      if (compiled.preflight) await writeJson(dir, 'preflight.json', compiled.preflight);
       await writeJson(dir, 'studio-timings.json', timings);
       if (compiled.srt.trim()) await writeFile(path.join(dir, 'captions.srt'), compiled.srt);
       return { durationSec, width: compiled.timeline.width, height: compiled.timeline.height, mix, captions: compiled.srt.trim() ? 'captions.srt' : null, graphics: compiled.timeline.graphics.length, alignment: beats.alignment };
@@ -353,22 +379,41 @@ export async function runStudioJob(args: StudioRunArgs): Promise<void> {
     (outputs) => `Picture is ${outputs.width}×${outputs.height}, ${Number(outputs.durationSec).toFixed(1)}s${Number(outputs.graphics) ? `, ${outputs.graphics} illustrated scenes` : ''}.`,
   );
 
+  const bundleHash = await motionLibraryHash();
   const reviewed = await run(
     'studio_review',
-    1,
-    { compose: composed.hash, plan: planned.hash, intelligence: brief.intelligence, review: app.qualityReview, repair: app.autoRepair, budget: app.maxAiInvocationsPerJob },
+    STUDIO_STAGE_VERSIONS.review,
+    {
+      compose: composed.hash,
+      plan: planned.hash,
+      mode: reviewMode,
+      intelligence: brief.intelligence,
+      review: app.qualityReview,
+      repair: app.autoRepair,
+      budget: app.maxAiInvocationsPerJob,
+      passes: app.maxRepairPasses,
+      shareFrames: app.sharePreviewFrames,
+      model: reviewMode === 'ai' ? app.codexModel : null,
+      effort: reviewMode === 'ai' ? app.codexReasoningEffort : null,
+      prompts: reviewMode === 'ai' ? ['quality-review.md', 'repair-patch.md', 'repair-verify.md'].map((name) => promptHash(ws.promptsDir, name)) : null,
+      // Review stills and the reviewed timeline come from this renderer and compiler.
+      bundle: bundleHash,
+      compile: STUDIO_STAGE_VERSIONS.compose,
+    },
     async (dir) => {
       const plan = StudioPlanSchema.parse(JSON.parse(await readFile(path.join(planned.dir, 'studio-plan.json'), 'utf8')));
       const beats = JSON.parse(await readFile(path.join(narrated.dir, 'beats.json'), 'utf8')) as Beats;
       const timeline = JSON.parse(await readFile(path.join(composed.dir, 'timeline.json'), 'utf8')) as ReturnType<typeof compileStudioTimeline>['timeline'];
-      if (brief.planning !== 'provider') {
+      if (reviewMode === 'ai' && brief.planning !== 'provider') {
         const quality = { state: 'unavailable', label: 'Render completed, review unavailable', summary: 'Offline planning does not ask a model to review the picture.', findings: [], coverage: null, repair: null };
         await writeJson(dir, 'review.json', { quality });
         return { skipped: quality.summary, compliant: false, framesSent: 0, recompiled: false, quality };
       }
-      const serveUrl = await getBundle(ws.cacheDir, (message) => void args.log('studio_review', 'info', message));
-      const model = await settings.aiProvider();
-      const cap = studioCallCap(brief.intelligence, app.maxAiInvocationsPerJob);
+      const ai = reviewMode === 'ai';
+      const serveUrl = ai ? await getBundle(ws.cacheDir, (message) => void args.log('studio_review', 'info', message)) : '';
+      const model = ai ? await settings.aiProvider() : NO_AI_PROVIDER;
+      // Zero-AI modes get no call budget at all, so even a mistake cannot reach a model.
+      const cap = ai ? studioCallCap(brief.intelligence, app.maxAiInvocationsPerJob) : 0;
       const result = await reviewStudioPicture({
         dir,
         plan,
@@ -390,6 +435,9 @@ export async function runStudioJob(args: StudioRunArgs): Promise<void> {
         versionId: version.id,
         jobId: job.id,
         log: (message) => args.log('studio_review', 'info', message),
+        mode: reviewMode,
+        issues: await readPreflightIssues(path.join(composed.dir, 'preflight.json')),
+        preflighted: existsSync(path.join(composed.dir, 'preflight.json')),
       });
       return {
         skipped: result.quality.state === 'unavailable' ? result.quality.summary : undefined,
@@ -397,6 +445,7 @@ export async function runStudioJob(args: StudioRunArgs): Promise<void> {
         framesSent: result.framesSent,
         recompiled: result.recompiled,
         quality: result.quality,
+        mode: reviewMode,
       };
     },
     (_outputs, dir) => existsSync(path.join(dir, 'review.json')),
@@ -405,8 +454,8 @@ export async function runStudioJob(args: StudioRunArgs): Promise<void> {
 
   await run(
     'studio_render',
-    2,
-    { compose: composed.hash, review: reviewed.hash, bundle: await motionLibraryHash(), resolution: version.settings.finalResolution },
+    STUDIO_STAGE_VERSIONS.render,
+    { compose: composed.hash, review: reviewed.hash, bundle: bundleHash, resolution: version.settings.finalResolution },
     async (dir, note) => {
       const reviewedTimeline = path.join(reviewed.dir, 'timeline.json');
       const timelinePath = reviewed.outputs.recompiled && existsSync(reviewedTimeline) ? reviewedTimeline : path.join(composed.dir, 'timeline.json');
@@ -475,6 +524,73 @@ export async function runStudioJob(args: StudioRunArgs): Promise<void> {
       await args.db.getRepository(ProjectEntity).update(project.id, { thumbnailPath: artifacts['thumbnail.png'], currentVersionId: version.id });
     },
   );
+}
+
+/**
+ * Studio stage versions. Bump one when its behaviour changes so cached outputs are not reused.
+ * plan 3, compose 3, review 2, render 3: Phase 7 (compile changes, risk-driven review with rollback).
+ * plan 4, compose 4, review 3, render 4: Phase 7 wave 2 (ingest keeps silent scenes and the cast, plan
+ * honors the captions switch, resolver fits circles and objects, caption-safe fit uses the real style and plate).
+ */
+export const STUDIO_STAGE_VERSIONS = { ingest: 1, plan: 4, narrate: 3, compose: 5, review: 4, render: 5 } as const;
+
+/**
+ * The user-facing error for a failed provider storyboard, keeping the code, hint and retry advice.
+ * Cancellation and budget errors (thrown by the attempt guards) pass through unchanged.
+ */
+export function studioPlanFailure(error: unknown): Error {
+  if (error instanceof StageError || error instanceof CancelledError) return error;
+  if (error instanceof AiProviderError) return new StageError(error.code, error.message, error.hint, error.retryable);
+  // The response arrived but could not become a storyboard (nothing usable, or no picture could be drawn).
+  if (error instanceof StudioPlanIngestError) return new StageError(error.code, error.message, error.hint, error.retryable);
+  const message = error instanceof Error ? error.message : 'The planner response could not be used.';
+  return new StageError('STUDIO_PLAN_INVALID', message, 'Try the video again. A failed attempt still counts toward the budget.', true);
+}
+
+/** Written next to a version's plan override by a zero-AI re-render. */
+export const STUDIO_RERENDER_FILE = 'studio-rerender.json';
+
+/** The review mode a version asked for. Anything unreadable falls back to the normal AI review. */
+export async function readReviewMode(file: string): Promise<StudioReviewMode> {
+  if (!existsSync(file)) return 'ai';
+  try {
+    const parsed = JSON.parse(await readFile(file, 'utf8')) as { review?: unknown };
+    const mode = StudioReviewModeSchema.safeParse(parsed.review);
+    // A file that exists but cannot be read must not turn into AI spending.
+    return mode.success ? mode.data : 'none';
+  } catch {
+    return 'none';
+  }
+}
+
+/** Issues a compose-time preflight saved, if any. Invalid entries are ignored. */
+async function readPreflightIssues(file: string): Promise<DeterministicIssue[]> {
+  if (!existsSync(file)) return [];
+  try {
+    const raw = JSON.parse(await readFile(file, 'utf8')) as unknown;
+    const list = Array.isArray(raw) ? raw : raw && typeof raw === 'object' && Array.isArray((raw as { issues?: unknown }).issues) ? (raw as { issues: unknown[] }).issues : [];
+    return list.flatMap((item) => {
+      const parsed = DeterministicIssueSchema.safeParse(item);
+      return parsed.success ? [parsed.data] : [];
+    }).slice(0, 60);
+  } catch {
+    return [];
+  }
+}
+
+/** Stands in for a model where none may be called. Any call is a bug, so it fails loudly. */
+const NO_AI_PROVIDER: AiProvider = {
+  id: 'none',
+  label: 'No AI model',
+  health: async () => ({ id: 'none', available: false, authenticated: false, authMode: 'none', version: null, detail: 'No AI model is used for this render.' }),
+  generateStructured: async () => {
+    throw new AiProviderError('BUDGET_EXCEEDED', 'This render does not call an AI model.', null);
+  },
+};
+
+function promptHash(dir: string, name: string) {
+  const file = path.join(dir, name);
+  return existsSync(file) ? hashText(readFileSync(file, 'utf8')) : null;
 }
 
 function rowLabel(name: StageName) {
@@ -814,4 +930,83 @@ function recordCall(args: StudioRunArgs, stage: StageName, provider: string, app
     model: app.codexModel,
     reasoningEffort: app.codexReasoningEffort,
   });
+}
+
+/** Everything the voice stage reads from the plan. Graphics edits leave it unchanged, so the cached voice is reused. */
+export function narrationKey(plan: Pick<StudioPlan, 'language' | 'scenes'>, mode: string) {
+  // Planned durations only matter when there is no synthesized voice (silent scenes or a recording).
+  const timed = mode !== 'system';
+  return {
+    language: plan.language,
+    scenes: plan.scenes.map((scene) => (timed ? { id: scene.id, spokenText: scene.spokenText, durationSec: scene.durationSec } : { id: scene.id, spokenText: scene.spokenText })),
+  };
+}
+
+type VoiceSettings = { voice: unknown; rate: unknown; narration: unknown; speechEngine: unknown };
+
+/**
+ * A finished narration of this project with the same spoken words and voice settings, if one exists.
+ * Older runs keyed narration on the plan hash, so their plan is read to compare the words.
+ */
+async function findEarlierNarration(
+  db: DataSource,
+  ws: WorkspaceService,
+  projectId: string,
+  key: ReturnType<typeof narrationKey>,
+  voice: VoiceSettings,
+): Promise<string | null> {
+  const rows = await db.getRepository(ProcessingStageEntity).find({ where: { projectId, name: 'studio_narrate', status: 'succeeded' }, order: { startedAt: 'ASC' } });
+  const wanted = JSON.stringify(key);
+  const seen = new Set<string>();
+  // Oldest first, so a re-render keeps the voice of the original version.
+  for (const row of rows) {
+    if (!row.inputHash || seen.has(row.inputHash)) continue;
+    seen.add(row.inputHash);
+    const inputs = (row.inputs ?? {}) as Record<string, unknown>;
+    if (inputs.voice !== voice.voice || inputs.rate !== voice.rate || inputs.narration !== voice.narration || inputs.speechEngine !== voice.speechEngine) continue;
+    if (voice.narration === 'recording') continue;
+    let earlierKey: unknown = inputs.speech ?? null;
+    if (!earlierKey && typeof inputs.plan === 'string' && /^[a-f0-9]{8,64}$/.test(inputs.plan)) {
+      const planFile = path.join(ws.stageDir(projectId, 'studio_plan', inputs.plan), 'studio-plan.json');
+      if (!existsSync(planFile)) continue;
+      try {
+        earlierKey = narrationKey(StudioPlanSchema.parse(JSON.parse(await readFile(planFile, 'utf8'))), String(voice.narration));
+      } catch {
+        continue;
+      }
+    }
+    if (JSON.stringify(earlierKey) !== wanted) continue;
+    const dir = ws.stageDir(projectId, 'studio_narrate', row.inputHash);
+    const marker = path.join(dir, 'stage.json');
+    if (!existsSync(marker)) continue;
+    try {
+      const saved = JSON.parse(await readFile(marker, 'utf8')) as { outputs?: Record<string, unknown> };
+      const audio = saved.outputs?.audioFile;
+      if (saved.outputs && (audio === null || (typeof audio === 'string' && existsSync(path.join(dir, audio))))) return dir;
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
+/** Copies a finished narration into a new stage folder. The earlier folder is never changed. */
+async function copyNarration(from: string, to: string): Promise<Record<string, unknown>> {
+  const saved = JSON.parse(await readFile(path.join(from, 'stage.json'), 'utf8')) as { outputs: Record<string, unknown> };
+  await mkdir(to, { recursive: true });
+  const copyTree = async (src: string, dst: string) => {
+    for (const entry of await readdir(src, { withFileTypes: true })) {
+      if (entry.name === 'stage.json') continue;
+      const a = path.join(src, entry.name);
+      const b = path.join(dst, entry.name);
+      if (entry.isDirectory()) {
+        await mkdir(b, { recursive: true });
+        await copyTree(a, b);
+      } else if (entry.isFile()) {
+        await copyFile(a, b);
+      }
+    }
+  };
+  await copyTree(from, to);
+  return { ...saved.outputs, reused: true };
 }

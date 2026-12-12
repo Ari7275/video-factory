@@ -10,7 +10,10 @@ import {
   clampQualityReview,
   RepairPatchWireSchema,
   OPERATION_META,
+  STYLE_PRESETS,
+  describeSafeAreas,
   outputDimensions,
+  safeAreas,
   planSchemaForBudget,
   type AiEditPlan,
   type JobQualityDto,
@@ -61,7 +64,12 @@ import {
   qualityLabel,
   renderTimelineStill,
   renderTimelineVideo,
+  REPAIR_DIGEST_LEGEND,
   repairContext,
+  repairDigest,
+  restrictRepairPatch,
+  sanitizeUntrusted,
+  suppressedByFit,
   resolveAnimationBudget,
   resolveQualityState,
   reviewCoverage,
@@ -493,7 +501,8 @@ function readRepair(ctx: StageContext): RepairFile | null {
 
 const planStage: StageDefinition<PlanOutputs> = {
   name: 'plan',
-  version: 6,
+  // 7: Phase 7 wave 2, prompt states exact safe-area bands for the output frame.
+  version: 7,
   async inputs(ctx) {
     const previous = await parentPlan(ctx);
     const override = ctx.version.planOverride;
@@ -579,7 +588,8 @@ interface ValidateOutputs {
 
 const validatePlanStage: StageDefinition<ValidateOutputs> = {
   name: 'validate_plan',
-  version: 6,
+  // 7: Phase 7 wave 2, output-frame caption fit with the style, Phase 7 element fields kept, characters gated by illustrations.
+  version: 7,
   inputs: (ctx) => ({
     plan: ctx.upstream('plan').hash,
     transcript: ctx.upstream('transcribe').hash,
@@ -752,7 +762,8 @@ interface TimelineOutputs {
 
 const timelineStage: StageDefinition<TimelineOutputs> = {
   name: 'timeline',
-  version: 4,
+  // 5: Phase 7 wave 2, measured, preset-aware caption pages.
+  version: 5,
   inputs: (ctx) => ({
     plan: ctx.upstream('validate_plan').hash,
     motion: ctx.upstream('motion_assets').hash,
@@ -797,7 +808,8 @@ const timelineStage: StageDefinition<TimelineOutputs> = {
 // 10 ────────────────────────────────────────────────────────────────────────────
 const captionsStage: StageDefinition<{ file: string | null; pages: number } & Skippable> = {
   name: 'captions',
-  version: 4,
+  // 5: Phase 7 wave 2, caption pages changed with the timeline.
+  version: 5,
   inputs: (ctx) => ({ timeline: ctx.upstream('timeline').hash }),
   async run(ctx, dir) {
     const t = ctx.upstream('timeline');
@@ -895,7 +907,8 @@ function renderTimeline(ctx: StageContext): Timeline {
 
 const previewStage: StageDefinition<PreviewOutputs> = {
   name: 'preview',
-  version: 7,
+  // 8: Phase 7 wave 2, renderer and resolver changes (gradients, circles, fitted objects).
+  version: 8,
   inputs: async (ctx) => ({ timeline: ctx.upstream('timeline').hash, mix: ctx.upstream('audio_mix').hash, bundle: await motionLibraryHash() }),
   async run(ctx, dir) {
     const serveUrl = await getBundle(ctx.ws.cacheDir, (m) => ctx.log('info', m), (p) => ctx.progress(p * 0.1));
@@ -994,7 +1007,9 @@ function layoutFinding(f: ReviewFinding): boolean {
 
 const qualityReviewStage: StageDefinition<ReviewOutputs> = {
   name: 'quality_review',
-  version: 4,
+  // 5: scoped caption-fit suppression and a budgeted scene digest instead of truncated JSON.
+  // 6: Phase 7 wave 2, footage repair fit uses the style and output safe areas.
+  version: 6,
   inputs: (ctx) => ({
     preview: ctx.upstream('preview').hash,
     plan: ctx.upstream('validate_plan').hash,
@@ -1196,7 +1211,8 @@ const qualityReviewStage: StageDefinition<ReviewOutputs> = {
     });
     if (ctx.app.autoRepair && ctx.app.maxRepairPasses > 0 && repairable.length) {
       const dims = outputDimsOf(ctx);
-      const fitted = fitGraphicsToSafeArea(plan.graphics, { width: dims.width, height: dims.height, captions: plan.operations.captions });
+      // Footage captions have no plate; the band follows this video's caption style in the output frame.
+      const fitted = fitGraphicsToSafeArea(plan.graphics, { width: dims.width, height: dims.height, captions: plan.operations.captions, style: ctx.settings.style, plate: false });
       let working = plan;
       let source = '';
       if (fitted.moved.length && repairable.some(layoutFinding)) {
@@ -1204,25 +1220,37 @@ const qualityReviewStage: StageDefinition<ReviewOutputs> = {
         source = 'deterministic layout';
         ctx.log('info', `Moved ${fitted.moved.length} label(s) out of the caption band without an AI call.`);
       }
-      const pending = repairable.filter((f) => !(source && layoutFinding(f)));
+      // Only findings about the element the fit moved, re-measured clear of the band, are dropped.
+      const keyed = repairable.map((f, index) => ({ ...f, id: `f${index + 1}` }));
+      const suppressed = source ? suppressedByFit(keyed, fitted.moved, fitted.graphics, undefined, { width: dims.width, height: dims.height }) : new Set<string>();
+      const pending = keyed.filter((f) => !suppressed.has(f.id));
+      if (suppressed.size) ctx.log('info', `${suppressed.size} layout finding(s) were fixed by the label move and re-checked.`);
       changedIds = [...new Set([
-        ...working.graphics.filter((g) => g.elements.some((e) => fitted.moved.includes(e.id))).map((g) => g.id),
+        ...(source ? fitted.moved.map((id) => id.slice(0, id.indexOf(':'))) : []),
         ...pending.map((f) => f.targetId || f.sceneId).filter((id): id is string => !!id),
       ])];
       if (pending.length && ctx.aiCalls.n < ctx.app.maxAiInvocationsPerJob) {
         const context = repairContext(working, pending, transcript);
+        const digest = repairDigest(working.graphics, pending, { budgetChars: 12_000 });
         const repairTemplate = readFileSync(path.join(ctx.ws.promptsDir, 'repair-patch.md'), 'utf8');
         const findings = pending
-          .map((f) => `- [${f.severity}] ${f.targetKind ?? 'note'} ${f.targetId ?? f.sceneId ?? ''} ${f.timestampSec ?? '?'}s: ${f.description} Suggested: ${f.suggestedCorrection}`)
+          .map((f) => `- [${f.severity}] ${f.targetKind ?? 'note'} ${f.targetId ?? f.sceneId ?? ''}${f.elementId ? `/${f.elementId}` : ''} ${f.timestampSec ?? '?'}s: ${f.description} Suggested: ${f.suggestedCorrection}`)
           .join('\n');
-        const repairPrompt = repairTemplate
-          .replace('{{BUDGET}}', budget.guidance)
-          .replace('{{SAFE_AREA}}', 'Keep graphic text out of the caption band described to the planner.')
-          .replace('{{FINDINGS}}', findings.slice(0, 4000))
-          .replace('{{INDEX}}', context.index.slice(0, 2000))
-          .replace('{{SCENES}}', JSON.stringify(context.graphics).slice(0, 9000))
-          .replace('{{TRANSCRIPT}}', context.excerpt.slice(0, 2500) || '(none)');
-        ctx.log('info', `Requesting a localized repair for ${pending.length} finding(s), ${context.graphics.length} scene(s).`);
+        const fillIn: Record<string, string> = {
+          BUDGET: budget.guidance,
+          SAFE_AREA: describeSafeAreas(
+            safeAreas(dims, { captions: plan.operations.captions ? { preset: STYLE_PRESETS[ctx.settings.style], plate: false } : null }),
+            dims,
+          ),
+          FINDINGS: sanitizeUntrusted(findings.slice(0, 4000)),
+          INDEX: sanitizeUntrusted(context.index.slice(0, 2000)),
+          SCENES: `${REPAIR_DIGEST_LEGEND}\n${sanitizeUntrusted(digest.json)}`,
+          TRANSCRIPT: sanitizeUntrusted(context.excerpt.slice(0, 2500)) || '(none)',
+        };
+        // One pass: a placeholder inside an untrusted value is never expanded by a later key.
+        const repairPrompt = repairTemplate.replace(/\{\{([A-Z_]+)\}\}/g, (match, key: string) => (Object.hasOwn(fillIn, key) ? fillIn[key]! : match));
+        if (digest.omitted.length) ctx.log('warn', `Scene(s) ${digest.omitted.join(', ')} were too large to send for repair.`);
+        ctx.log('info', `Requesting a localized repair for ${pending.length} finding(s), ${digest.graphicIds.length} scene(s).`);
         try {
           const patched = await runStructured(ctx, aiSession(ctx), 'quality_review', provider, {
             schemaName: 'repair-patch',
@@ -1236,7 +1264,13 @@ const qualityReviewStage: StageDefinition<ReviewOutputs> = {
           });
           const normalized = normalizeRepairPatch(patched.data);
           if (!normalized.ok) throw new Error(normalized.error);
-          const applied = applyRepairPatch(working, normalized.patch, budget.maxGraphics);
+          // A scene shown only in part must not be replaced wholesale: unseen elements would be lost.
+          // A scene the model never saw is listed by id only, so it cannot be replaced either.
+          const replaceable = new Set(digest.graphicIds.filter((id) => !digest.partial.includes(id)));
+          const restricted = restrictRepairPatch(normalized.patch, { allowTiming: true, replaceable });
+          for (const reason of restricted.dropped) ctx.log('warn', `Skipped a repair operation: ${reason}.`);
+          if (!restricted.patch) throw new Error('The repair had no operation that could be applied.');
+          const applied = applyRepairPatch(working, restricted.patch, budget.maxGraphics);
           if (!applied.ok) throw new Error(applied.error);
           const probe = normalizedProbeOf(ctx);
           const checked = validateAndRepairPlan(applied.plan, {
@@ -1377,7 +1411,8 @@ const validateRenderStage: StageDefinition<{ valid: boolean; failed: string[] }>
 // 14 ────────────────────────────────────────────────────────────────────────────
 const finalRenderStage: StageDefinition<{ file: string; checks: Check[] }> = {
   name: 'final_render',
-  version: 2,
+  // 3: Phase 7 wave 2, renderer and resolver changes.
+  version: 3,
   inputs: async (ctx) => ({
     timeline: ctx.upstream('timeline').hash,
     mix: ctx.upstream('audio_mix').hash,

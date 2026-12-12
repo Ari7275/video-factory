@@ -1,3 +1,21 @@
+/**
+ * Token ceilings for one job. Codex reports usage after a turn, so the per-call limit is checked
+ * on the prompt before the call and on the reported usage after it; the per-job limit refuses later calls.
+ */
+export const AI_TOKEN_LIMITS = {
+  /** Estimated input tokens one call may send (prompt text plus attached images). */
+  perCallInput: 80_000,
+  /** Reported input tokens one job may spend across all of its calls, retries included. */
+  perJobInput: 400_000,
+  /** Token estimate for one attached image. */
+  perImage: 1_500,
+} as const;
+
+/** Rough token count of prompt text: about four characters per token, Hebrew and digits included. */
+export function estimateTokens(text: string, images = 0): number {
+  return Math.ceil(text.length / 4) + images * AI_TOKEN_LIMITS.perImage;
+}
+
 export interface QuotaWindowDto {
   usedPercent: number;
   remainingPercent: number | null;

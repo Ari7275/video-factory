@@ -2,6 +2,7 @@ import {
   ABSOLUTE_MAX_GRAPHICS,
   ICON_NAMES,
   OPERATION_IDS,
+  outputDimensions,
   parseSvgPath,
   sanitizeColor,
   sanitizePath,
@@ -20,7 +21,7 @@ import {
 } from '@vf/contracts';
 import { resolveAnimationBudget } from './budget';
 import { applyTranscriptCorrections } from './corrections';
-import { fitGraphicsToSafeArea } from './layout';
+import { fitGraphicsToSafeArea, type CaptionLayoutOptions } from './layout';
 import { diagnoseGraphic } from './motion-diagnostics';
 
 export interface ValidatedPlan {
@@ -40,16 +41,31 @@ export interface MediaFacts {
 
 const ICONS = new Set<string>(ICON_NAMES);
 
+/** Element caps, matching GraphicSchema. */
+const MAX_ELEMENTS = 80;
+const MAX_TRACKS = 10;
+const MAX_KEYS = 12;
+
+/** Pose, expression and color keys: finite, clamped to the scene, sorted, at most `max`. */
+function keyList<T extends { t: number }>(keys: T[] | undefined, max: number): T[] | undefined {
+  if (!keys) return undefined;
+  return keys
+    .filter((k) => Number.isFinite(k.t))
+    .slice(0, max)
+    .map((k) => ({ ...k, t: clamp(k.t, 0, 1) }))
+    .sort((p, q) => p.t - q.t);
+}
+
 function repairGraphics(
   input: Graphic[],
-  enabled: boolean,
+  ops: { animations: boolean; illustrations: boolean },
   maxGraphics: number,
   segments: { start: number; end: number }[],
   dur: number,
-  frame: { width: number; height: number; captions: boolean },
+  frame: { width: number; height: number; captions: boolean } & CaptionLayoutOptions,
   add: (level: ValidationIssue['level'], code: string, message: string) => void,
 ): Graphic[] {
-  if (!enabled) {
+  if (!ops.animations && !ops.illustrations) {
     if (input.length) add('info', 'GRAPHICS_DISABLED', 'Custom graphics were removed because animations and illustrations are off.');
     return [];
   }
@@ -68,8 +84,24 @@ function repairGraphics(
       continue;
     }
     const elements: GraphicElement[] = [];
-    const ids = new Set(g.elements.map((e) => e.id));
-    for (const raw of g.elements.slice(0, 48)) {
+    // Characters are illustrations: with that operation off they are stripped, with their children.
+    const stripped = new Set<string>();
+    if (!ops.illustrations) {
+      for (const raw of g.elements) if (raw.type === 'character') stripped.add(raw.id);
+      let grew = stripped.size > 0;
+      while (grew) {
+        grew = false;
+        for (const raw of g.elements) {
+          if (raw.parent && stripped.has(raw.parent) && !stripped.has(raw.id)) {
+            stripped.add(raw.id);
+            grew = true;
+          }
+        }
+      }
+      if (stripped.size) add('info', 'CHARACTER_DISABLED', `Character${stripped.size === 1 ? '' : 's'} in "${g.id}" ${stripped.size === 1 ? 'was' : 'were'} removed because illustrations are not part of this edit.`);
+    }
+    const ids = new Set(g.elements.filter((e) => !stripped.has(e.id)).map((e) => e.id));
+    for (const raw of g.elements.filter((e) => !stripped.has(e.id)).slice(0, MAX_ELEMENTS)) {
       if (raw.parent && !ids.has(raw.parent)) {
         add('warning', 'GRAPHIC_ELEMENT_DROPPED', `Element "${raw.id}" referenced a missing parent and was dropped.`);
         continue;
@@ -93,13 +125,17 @@ function repairGraphics(
         text: raw.text?.slice(0, 240) ?? null,
         fontSize: raw.type === 'text' || raw.type === 'math' ? Math.max(raw.text?.trim() ? 0.026 : 0, raw.fontSize) : raw.fontSize,
         strokeWidth: raw.stroke && raw.strokeWidth > 0 ? Math.max(0.006, raw.strokeWidth) : raw.strokeWidth,
-        tracks: raw.tracks.slice(0, 6).map((tr) => ({
+        tracks: raw.tracks.slice(0, MAX_TRACKS).map((tr) => ({
           prop: tr.prop,
           keys: tr.keys
-            .slice(0, 8)
+            .slice(0, MAX_KEYS)
             .map((k) => ({ t: clamp(k.t, 0, 1), v: k.v, ease: k.ease }))
             .sort((p, q) => p.t - q.t),
         })).filter((tr) => tr.keys.length > 0),
+        // Phase 7 fields are kept (the spread above), with their keyed lists bounded and colors re-checked.
+        ...(raw.poses ? { poses: keyList(raw.poses, 12) } : {}),
+        ...(raw.expressions ? { expressions: keyList(raw.expressions, 12) } : {}),
+        ...(raw.colors ? { colors: keyList(raw.colors, 8)!.filter((k) => /^#[0-9a-f]{6}$/i.test(sanitizeColor(k.fill) ?? '')) } : {}),
       });
     }
     if (!elements.length) continue;
@@ -110,7 +146,7 @@ function repairGraphics(
   if (fitted.unresolved.length) add('warning', 'LAYOUT_CAPTION', `Graphic text still meets the caption band after the layout pass: ${fitted.unresolved.slice(0, 8).join(', ')}.`);
   if (frame.width > 1 && frame.height > 1) {
     for (const graphic of fitted.graphics) {
-      for (const issue of diagnoseGraphic(graphic, frame).slice(0, 8)) {
+      for (const issue of diagnoseGraphic(graphic, { width: frame.width, height: frame.height, style: frame.style }).slice(0, 8)) {
         add(issue.severity === 'error' ? 'warning' : issue.severity, issue.code, `${graphic.id}${issue.elementId ? `/${issue.elementId}` : ''}: ${issue.actual}. Expected ${issue.expected}.`);
       }
     }
@@ -384,13 +420,15 @@ export function validateAndRepairPlan(
     instructions: opts.instructions ?? '',
     graphicsEnabled: !!(ops.animations || ops.illustrations),
   });
+  // Graphics are laid out in the output frame (aspect ratio applied), against this style's footage captions.
+  const out = media.width && media.height ? outputDimensions(settings.aspectRatio, media.width, media.height) : { width: 0, height: 0 };
   const graphics = repairGraphics(
     input.graphics ?? [],
-    ops.animations || ops.illustrations,
+    { animations: !!ops.animations, illustrations: !!ops.illustrations },
     budget.maxGraphics,
     segments,
     dur,
-    { width: media.width ?? 0, height: media.height ?? 0, captions: ops.captions },
+    { width: out.width, height: out.height, captions: ops.captions, style: settings.style, plate: false },
     add,
   );
 

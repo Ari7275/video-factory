@@ -264,49 +264,74 @@ function arcPoint(arc: Arc, t: number): PathPoint {
   };
 }
 
-function cubic(p0: PathPoint, p1: PathPoint, p2: PathPoint, p3: PathPoint, t: number): PathPoint {
-  const m = 1 - t;
-  return {
-    x: m ** 3 * p0.x + 3 * m ** 2 * t * p1.x + 3 * m * t ** 2 * p2.x + t ** 3 * p3.x,
-    y: m ** 3 * p0.y + 3 * m ** 2 * t * p1.y + 3 * m * t ** 2 * p2.y + t ** 3 * p3.y,
-  };
+type Mapper = (p: PathPoint) => PathPoint;
+
+/**
+ * Distance from `p` to the chord segment a-b (not the infinite line), so a control
+ * point that is collinear but beyond an endpoint (an overshooting curve) is not flat.
+ */
+function lineDistance(p: PathPoint, a: PathPoint, b: PathPoint): number {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len2 = dx * dx + dy * dy;
+  if (len2 < 1e-18) return Math.hypot(p.x - a.x, p.y - a.y);
+  const u = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2));
+  return Math.hypot(p.x - (a.x + u * dx), p.y - (a.y + u * dy));
 }
 
-function quad(p0: PathPoint, p1: PathPoint, p2: PathPoint, t: number): PathPoint {
-  const m = 1 - t;
-  return {
-    x: m ** 2 * p0.x + 2 * m * t * p1.x + t ** 2 * p2.x,
-    y: m ** 2 * p0.y + 2 * m * t * p1.y + t ** 2 * p2.y,
-  };
+const MAX_DEPTH = 12;
+
+/**
+ * Adaptive de Casteljau subdivision. A piece is flat when every control point lies
+ * within `tol` of its chord. Testing the control polygon (not only the midpoint)
+ * keeps symmetric S-curves, whose midpoint sits on the chord, from collapsing.
+ */
+function flattenCubic(p0: PathPoint, p1: PathPoint, p2: PathPoint, p3: PathPoint, tol: number, depth: number, out: PathPoint[]): void {
+  if (depth >= MAX_DEPTH || Math.max(lineDistance(p1, p0, p3), lineDistance(p2, p0, p3)) <= tol) {
+    out.push(p3);
+    return;
+  }
+  const mid = (a: PathPoint, b: PathPoint) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+  const p01 = mid(p0, p1);
+  const p12 = mid(p1, p2);
+  const p23 = mid(p2, p3);
+  const a = mid(p01, p12);
+  const b = mid(p12, p23);
+  const m = mid(a, b);
+  flattenCubic(p0, p01, a, m, tol, depth + 1, out);
+  flattenCubic(m, b, p23, p3, tol, depth + 1, out);
 }
 
-function flattenSeg(from: PathPoint, seg: Seg, tol: number): PathPoint[] {
+function flattenQuad(p0: PathPoint, p1: PathPoint, p2: PathPoint, tol: number, depth: number, out: PathPoint[]): void {
+  if (depth >= MAX_DEPTH || lineDistance(p1, p0, p2) <= tol) {
+    out.push(p2);
+    return;
+  }
+  const p01 = { x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2 };
+  const p12 = { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 };
+  const m = { x: (p01.x + p12.x) / 2, y: (p01.y + p12.y) / 2 };
+  flattenQuad(p0, p01, m, tol, depth + 1, out);
+  flattenQuad(m, p12, p2, tol, depth + 1, out);
+}
+
+/**
+ * Flattens one segment into output (rendered) space. `map` is the affine viewBox to
+ * box mapping, so Béziers are mapped before subdivision and `tol` is in output units.
+ */
+function flattenSeg(from: PathPoint, seg: Seg, tol: number, map: Mapper, scale: { x: number; y: number }): PathPoint[] {
   if (seg.op === 'Z') return [];
-  if (seg.op === 'L') return [seg];
+  if (seg.op === 'L') return [map(seg)];
   const out: PathPoint[] = [];
-  const rec = (a: PathPoint, b: PathPoint, depth: number, at: (t: number) => PathPoint, t0: number, t1: number) => {
-    const mid = at((t0 + t1) / 2);
-    const dx = b.x - a.x;
-    const dy = b.y - a.y;
-    const len = Math.hypot(dx, dy) || 1;
-    const dist = Math.abs(dy * mid.x - dx * mid.y + b.x * a.y - b.y * a.x) / len;
-    if (dist <= tol || depth >= 8) {
-      out.push(b);
-      return;
-    }
-    const tm = (t0 + t1) / 2;
-    rec(a, mid, depth + 1, at, t0, tm);
-    rec(mid, b, depth + 1, at, tm, t1);
-  };
   if (seg.op === 'C') {
-    const end = { x: seg.x, y: seg.y };
-    rec(from, end, 0, (t) => cubic(from, { x: seg.x1, y: seg.y1 }, { x: seg.x2, y: seg.y2 }, end, t), 0, 1);
+    flattenCubic(map(from), map({ x: seg.x1, y: seg.y1 }), map({ x: seg.x2, y: seg.y2 }), map(seg), tol, 0, out);
   } else if (seg.op === 'Q') {
-    const end = { x: seg.x, y: seg.y };
-    rec(from, end, 0, (t) => quad(from, { x: seg.x1, y: seg.y1 }, end, t), 0, 1);
+    flattenQuad(map(from), map({ x: seg.x1, y: seg.y1 }), map(seg), tol, 0, out);
   } else {
-    const steps = Math.max(8, Math.ceil(Math.abs(seg.arc.delta) / (Math.PI / 12)));
-    for (let s = 1; s <= steps; s++) out.push(arcPoint(seg.arc, s / steps));
+    const r = Math.max(seg.arc.rx * Math.abs(scale.x), seg.arc.ry * Math.abs(scale.y), seg.arc.rx * Math.abs(scale.y), seg.arc.ry * Math.abs(scale.x));
+    // Step angle whose sagitta stays under the tolerance.
+    const stepAngle = r > tol ? 2 * Math.acos(Math.max(-1, 1 - tol / r)) : Math.PI / 4;
+    const steps = Math.max(8, Math.min(720, Math.ceil(Math.abs(seg.arc.delta) / Math.max(1e-3, stepAngle))));
+    for (let s = 1; s <= steps; s++) out.push(map(arcPoint(seg.arc, s / steps)));
   }
   return out;
 }
@@ -348,7 +373,12 @@ export function measurePath(d: string, options: PathSampleOptions = {}): { ok: t
   if (!(box.width > 0) || !(box.height > 0) || !(box.viewWidth > 0) || !(box.viewHeight > 0)) {
     return { ok: false, error: 'Path box is degenerate' };
   }
-  const tol = Math.max(0.15, Math.min(viewWidth, viewHeight) * 0.0035);
+  const sx = box.width / box.viewWidth;
+  const sy = box.height / box.viewHeight;
+  // Tolerance in rendered units: a quarter pixel for real boxes, bounded so tiny
+  // measurement boxes (e.g. the 100x100 default) still get a sensible density.
+  const tol = Math.min(0.25, Math.max(0.02, Math.min(box.width, box.height) * 0.0035));
+  const map: Mapper = (p) => mapPoint(p, box);
   const subpaths: MeasuredSubpath[] = parsed.path.subpaths.map((sub) => {
     const points: PathPoint[] = [mapPoint(sub.start, box)];
     let cursor = sub.start;
@@ -358,7 +388,7 @@ export function measurePath(d: string, options: PathSampleOptions = {}): { ok: t
         cursor = sub.start;
         continue;
       }
-      for (const p of flattenSeg(cursor, seg, tol)) points.push(mapPoint(p, box));
+      for (const p of flattenSeg(cursor, seg, tol, map, { x: sx, y: sy })) points.push(p);
       cursor = { x: seg.x, y: seg.y };
     }
     let length = 0;
@@ -414,4 +444,45 @@ export function pathUserLength(d: string): number | null {
   const measured = measurePath(d, { width: 100, height: 100 });
   if (!measured.ok) return null;
   return measured.measured.subpaths.reduce((sum, s) => sum + s.length, 0);
+}
+
+export interface FitBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** Largest box of `aspect` (width / height) centered inside `w` by `h`. */
+export function fitAspectBox(w: number, h: number, aspect: number): FitBox {
+  const W = Math.max(0, w);
+  const H = Math.max(0, h);
+  if (!(aspect > 0) || !Number.isFinite(aspect) || W === 0 || H === 0) return { x: 0, y: 0, w: W, h: H };
+  const fw = Math.min(W, H * aspect);
+  const fh = fw / aspect;
+  return { x: (W - fw) / 2, y: (H - fh) / 2, w: fw, h: fh };
+}
+
+/**
+ * Authored fractions this close (relative) mean "the same size": a circle, not a stretched pill.
+ * Planners write circles as near-equal fractions even in portrait (0.36/0.38, 0.29/0.34, 0.46/0.50
+ * were all meant as round cross-sections), so the band is 15% of the larger fraction. Callers pass
+ * the resting (final) size so the decision never flips during an animation.
+ */
+export const CIRCLE_TOLERANCE = 0.15;
+
+/**
+ * Intrinsic aspect the renderer should honor for a shape, or null to fill the box.
+ * An explicit numeric `aspect` wins. Otherwise an ellipse or ring authored with equal
+ * width and height fractions is a circle, even when the frame is not square.
+ */
+export function shapeAspect(type: string, fracW: number, fracH: number, aspect?: number | null): number | null {
+  // Same clamp as the layout solver (spatial.ts), so the two never fit to different boxes.
+  if (typeof aspect === 'number' && Number.isFinite(aspect) && aspect > 0) return Math.min(20, Math.max(0.05, aspect));
+  if (type !== 'ellipse' && type !== 'ring') return null;
+  const a = Math.abs(fracW);
+  const b = Math.abs(fracH);
+  const big = Math.max(a, b);
+  if (!(big > 0)) return null;
+  return Math.abs(a - b) <= big * CIRCLE_TOLERANCE ? 1 : null;
 }
