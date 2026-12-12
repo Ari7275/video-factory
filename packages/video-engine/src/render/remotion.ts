@@ -20,16 +20,29 @@ export function motionLibraryEntry(): string {
   return path.join(path.dirname(pkg), 'src', 'entry.ts');
 }
 
-async function hashDir(dir: string, h: ReturnType<typeof createHash>) {
+/**
+ * Files that can change what the bundle renders. `.js` covers the compiled contracts (dist), whose
+ * function bodies the composition calls: without it a logic change reused a stale bundle.
+ */
+const BUNDLE_INPUT = /\.(tsx?|js|css|json)$/;
+
+async function hashDir(dir: string, h: ReturnType<typeof createHash>, root = dir) {
   const entries = (await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name));
   for (const e of entries) {
     const full = path.join(dir, e.name);
-    if (e.isDirectory()) await hashDir(full, h);
-    else if (/\.(tsx?|css|json)$/.test(e.name)) {
-      h.update(e.name);
+    if (e.isDirectory()) await hashDir(full, h, root);
+    else if (BUNDLE_INPUT.test(e.name)) {
+      h.update(path.relative(root, full));
       h.update(await readFile(full));
     }
   }
+}
+
+/** Content hash of a source tree as the bundle cache sees it. Exported for tests. */
+export async function bundleTreeHash(dir: string): Promise<string> {
+  const h = createHash('sha256');
+  await hashDir(dir, h);
+  return h.digest('hex').slice(0, 16);
 }
 
 async function sourceHash(entry: string): Promise<string> {

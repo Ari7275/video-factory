@@ -463,8 +463,13 @@ export function fitAspectBox(w: number, h: number, aspect: number): FitBox {
   return { x: (W - fw) / 2, y: (H - fh) / 2, w: fw, h: fh };
 }
 
-/** Authored fractions this close (relative) mean "the same size": a circle, not a stretched pill. */
-const CIRCLE_TOLERANCE = 0.03;
+/**
+ * Authored fractions this close (relative) mean "the same size": a circle, not a stretched pill.
+ * Planners write circles as near-equal fractions even in portrait (0.36/0.38, 0.29/0.34, 0.46/0.50
+ * were all meant as round cross-sections), so the band is 15% of the larger fraction. Callers pass
+ * the resting (final) size so the decision never flips during an animation.
+ */
+export const CIRCLE_TOLERANCE = 0.15;
 
 /**
  * Intrinsic aspect the renderer should honor for a shape, or null to fill the box.

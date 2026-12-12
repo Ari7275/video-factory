@@ -8,8 +8,11 @@ import {
   QualityReviewSchema,
   RepairPatchWireSchema,
   RepairVerificationSchema,
+  STYLE_PRESETS,
   StudioPlanSchema,
   clampQualityReview,
+  describeSafeAreas,
+  safeAreas,
   intelligenceBudget,
   type AiEditPlan,
   type AppSettings,
@@ -29,11 +32,9 @@ import {
   REPAIR_DIGEST_LEGEND,
   applyRepairPatch,
   compileStudioTimeline,
-  compositionSafeAreas,
   findingGraphicIds,
   fitGraphicsToSafeArea,
   formatDeterministicIssues,
-  formatSafeAreas,
   groupReviewImages,
   isTimingFinding,
   normalizeRepairPatch,
@@ -92,6 +93,8 @@ export interface ReviewArgs {
    * built-in geometry checks, listed in the reviewer's ISSUES block, and choose extra review frames.
    */
   issues?: DeterministicIssue[];
+  /** True when compose ran the collision preflight, so the legacy per-label fitter must not run. */
+  preflighted?: boolean;
   /** Review frames, up to 12. They are split over 2–3 images, so the call count does not grow. */
   maxFrames?: number;
   /** Input-token ceilings. Defaults to `AI_TOKEN_LIMITS`. */
@@ -231,7 +234,12 @@ export async function reviewStudioPicture(args: ReviewArgs): Promise<StudioRevie
 
   if (repairable.length && args.app.autoRepair && profile.repair && args.app.maxRepairPasses > 0) {
     const frame = { width: args.timeline.width, height: args.timeline.height };
-    const fitted = fitGraphicsToSafeArea(plan.graphics, { ...frame, captions: args.timeline.captions.enabled });
+    // Studio captions have a plate and follow the video's style; enabled already honors the captions switch.
+    // Compose already ran the collision preflight (caption anchors, cluster moves, scaling). The old per-label
+    // fitter would move labels away from their targets, so it only runs when compose skipped the preflight.
+    const fitted = args.preflighted
+      ? { graphics: plan.graphics, moved: [] as string[], unresolved: [] as string[] }
+      : fitGraphicsToSafeArea(plan.graphics, { ...frame, captions: args.timeline.captions.enabled, style: args.settings.style, plate: true });
     if (fitted.moved.length) {
       fitPlan = StudioPlanSchema.parse({ ...plan, graphics: fitted.graphics });
       plan = fitPlan;
@@ -346,8 +354,8 @@ async function deterministicReview(args: ReviewArgs, issues: DeterministicIssue[
   let plan = args.plan;
   let outcome = 'No geometry change was needed.';
   let remaining = issues;
-  if (args.timeline.captions.enabled) {
-    const fitted = fitGraphicsToSafeArea(plan.graphics, { width: args.timeline.width, height: args.timeline.height, captions: true });
+  if (args.timeline.captions.enabled && !args.preflighted) {
+    const fitted = fitGraphicsToSafeArea(plan.graphics, { width: args.timeline.width, height: args.timeline.height, captions: true, style: args.settings.style, plate: true });
     if (fitted.moved.length) {
       plan = StudioPlanSchema.parse({ ...plan, graphics: fitted.graphics });
       outcome = `Moved ${fitted.moved.length} label${fitted.moved.length === 1 ? '' : 's'} out of the caption band on this computer.`;
@@ -375,6 +383,8 @@ async function deterministicReview(args: ReviewArgs, issues: DeterministicIssue[
   await writeFile(path.join(args.dir, 'review.json'), JSON.stringify({ quality, issues: remaining, mode: 'deterministic' }, null, 2));
   return { quality, plan, recompiled, framesSent: 0 };
 }
+
+const frameOf = (timeline: Pick<Timeline, 'width' | 'height'>) => ({ width: timeline.width, height: timeline.height });
 
 /** Returns a reason when the patched plan has more geometry errors than before in any scene. */
 function geometryRegression(args: ReviewArgs, before: StudioPlan, after: StudioPlan): string | null {
@@ -422,7 +432,7 @@ async function requestRepair(
     .join(' ');
   const prompt = fill(readFileSync(path.join(args.promptsDir, 'repair-patch.md'), 'utf8'), {
     BUDGET: intelligenceBudget(args.brief.intelligence).guidance,
-    SAFE_AREA: `${formatSafeAreas(compositionSafeAreas(args.timeline.width, args.timeline.height, captions), captions)} Coordinates are fractions of the frame. Scene timing follows the narration, so do not use adjustTiming. Do not use correctCaption: captions follow the scene script.`,
+    SAFE_AREA: `${describeSafeAreas(safeAreas(frameOf(args.timeline), { captions: captions ? { preset: STYLE_PRESETS[args.settings.style], plate: true } : null }), frameOf(args.timeline))} Coordinates are fractions of the frame. Scene timing follows the narration, so do not use adjustTiming. Do not use correctCaption: captions follow the scene script.`,
     FINDINGS: sanitizeUntrusted(
       sent
         .map((finding) => `- ${finding.id} [${finding.severity}] ${finding.targetId ?? finding.sceneId ?? ''}${finding.elementId ? `/${finding.elementId}` : ''} ${finding.timestampSec ?? '?'}s: ${finding.description} Suggested: ${finding.suggestedCorrection}`)

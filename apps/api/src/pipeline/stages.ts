@@ -10,7 +10,10 @@ import {
   clampQualityReview,
   RepairPatchWireSchema,
   OPERATION_META,
+  STYLE_PRESETS,
+  describeSafeAreas,
   outputDimensions,
+  safeAreas,
   planSchemaForBudget,
   type AiEditPlan,
   type JobQualityDto,
@@ -498,7 +501,8 @@ function readRepair(ctx: StageContext): RepairFile | null {
 
 const planStage: StageDefinition<PlanOutputs> = {
   name: 'plan',
-  version: 6,
+  // 7: Phase 7 wave 2, prompt states exact safe-area bands for the output frame.
+  version: 7,
   async inputs(ctx) {
     const previous = await parentPlan(ctx);
     const override = ctx.version.planOverride;
@@ -584,7 +588,8 @@ interface ValidateOutputs {
 
 const validatePlanStage: StageDefinition<ValidateOutputs> = {
   name: 'validate_plan',
-  version: 6,
+  // 7: Phase 7 wave 2, output-frame caption fit with the style, Phase 7 element fields kept, characters gated by illustrations.
+  version: 7,
   inputs: (ctx) => ({
     plan: ctx.upstream('plan').hash,
     transcript: ctx.upstream('transcribe').hash,
@@ -757,7 +762,8 @@ interface TimelineOutputs {
 
 const timelineStage: StageDefinition<TimelineOutputs> = {
   name: 'timeline',
-  version: 4,
+  // 5: Phase 7 wave 2, measured, preset-aware caption pages.
+  version: 5,
   inputs: (ctx) => ({
     plan: ctx.upstream('validate_plan').hash,
     motion: ctx.upstream('motion_assets').hash,
@@ -802,7 +808,8 @@ const timelineStage: StageDefinition<TimelineOutputs> = {
 // 10 ────────────────────────────────────────────────────────────────────────────
 const captionsStage: StageDefinition<{ file: string | null; pages: number } & Skippable> = {
   name: 'captions',
-  version: 4,
+  // 5: Phase 7 wave 2, caption pages changed with the timeline.
+  version: 5,
   inputs: (ctx) => ({ timeline: ctx.upstream('timeline').hash }),
   async run(ctx, dir) {
     const t = ctx.upstream('timeline');
@@ -900,7 +907,8 @@ function renderTimeline(ctx: StageContext): Timeline {
 
 const previewStage: StageDefinition<PreviewOutputs> = {
   name: 'preview',
-  version: 7,
+  // 8: Phase 7 wave 2, renderer and resolver changes (gradients, circles, fitted objects).
+  version: 8,
   inputs: async (ctx) => ({ timeline: ctx.upstream('timeline').hash, mix: ctx.upstream('audio_mix').hash, bundle: await motionLibraryHash() }),
   async run(ctx, dir) {
     const serveUrl = await getBundle(ctx.ws.cacheDir, (m) => ctx.log('info', m), (p) => ctx.progress(p * 0.1));
@@ -1000,7 +1008,8 @@ function layoutFinding(f: ReviewFinding): boolean {
 const qualityReviewStage: StageDefinition<ReviewOutputs> = {
   name: 'quality_review',
   // 5: scoped caption-fit suppression and a budgeted scene digest instead of truncated JSON.
-  version: 5,
+  // 6: Phase 7 wave 2, footage repair fit uses the style and output safe areas.
+  version: 6,
   inputs: (ctx) => ({
     preview: ctx.upstream('preview').hash,
     plan: ctx.upstream('validate_plan').hash,
@@ -1202,7 +1211,8 @@ const qualityReviewStage: StageDefinition<ReviewOutputs> = {
     });
     if (ctx.app.autoRepair && ctx.app.maxRepairPasses > 0 && repairable.length) {
       const dims = outputDimsOf(ctx);
-      const fitted = fitGraphicsToSafeArea(plan.graphics, { width: dims.width, height: dims.height, captions: plan.operations.captions });
+      // Footage captions have no plate; the band follows this video's caption style in the output frame.
+      const fitted = fitGraphicsToSafeArea(plan.graphics, { width: dims.width, height: dims.height, captions: plan.operations.captions, style: ctx.settings.style, plate: false });
       let working = plan;
       let source = '';
       if (fitted.moved.length && repairable.some(layoutFinding)) {
@@ -1228,7 +1238,10 @@ const qualityReviewStage: StageDefinition<ReviewOutputs> = {
           .join('\n');
         const fillIn: Record<string, string> = {
           BUDGET: budget.guidance,
-          SAFE_AREA: 'Keep graphic text out of the caption band described to the planner.',
+          SAFE_AREA: describeSafeAreas(
+            safeAreas(dims, { captions: plan.operations.captions ? { preset: STYLE_PRESETS[ctx.settings.style], plate: false } : null }),
+            dims,
+          ),
           FINDINGS: sanitizeUntrusted(findings.slice(0, 4000)),
           INDEX: sanitizeUntrusted(context.index.slice(0, 2000)),
           SCENES: `${REPAIR_DIGEST_LEGEND}\n${sanitizeUntrusted(digest.json)}`,
@@ -1398,7 +1411,8 @@ const validateRenderStage: StageDefinition<{ valid: boolean; failed: string[] }>
 // 14 ────────────────────────────────────────────────────────────────────────────
 const finalRenderStage: StageDefinition<{ file: string; checks: Check[] }> = {
   name: 'final_render',
-  version: 2,
+  // 3: Phase 7 wave 2, renderer and resolver changes.
+  version: 3,
   inputs: async (ctx) => ({
     timeline: ctx.upstream('timeline').hash,
     mix: ctx.upstream('audio_mix').hash,

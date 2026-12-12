@@ -95,6 +95,8 @@ export interface StudioIngestOptions {
   music: boolean;
   /** The brief's narration. With `none` a scene is a picture with no words, and empty spokenText is expected. */
   narration?: 'none' | 'system' | 'recording';
+  /** False when the user's captions switch is Off, so the plan does not ask for captions. Default true. */
+  captions?: boolean;
 }
 
 export function ingestStudioProviderPlan(raw: StudioProviderPlan, input: StudioIngestOptions): StudioPlan {
@@ -177,7 +179,8 @@ export function ingestStudioProviderPlan(raw: StudioProviderPlan, input: StudioI
   }
   const spoken = scenes.map((scene) => scene.spokenText).join(' ');
   const languageSample = spoken.trim() || scenes.map((scene) => scene.title).join(' ');
-  const operations: OperationId[] = ['animations', 'illustrations', 'transitions', 'captions'];
+  const operations: OperationId[] = ['animations', 'illustrations', 'transitions'];
+  if (input.captions !== false) operations.push('captions');
   if (parsed.music && input.music) operations.push('music');
   if (parsed.soundEffects.length) operations.push('soundEffects');
   const cast = parseCastWire(parsed.cast ?? []);
@@ -212,7 +215,7 @@ export async function planStudioWithProvider(provider: AiProvider, input: Studio
     onAttempt: input.onAttempt,
     onLog: input.onLog,
   });
-  return { plan: ingestStudioProviderPlan(result.data, { music: input.music, narration: input.narration }), prompt };
+  return { plan: ingestStudioProviderPlan(result.data, { music: input.music, narration: input.narration, captions: input.settings.operations.captions !== 'off' }), prompt };
 }
 
 function formatSource(sections: StudioSection[]): { text: string; truncated: boolean } {

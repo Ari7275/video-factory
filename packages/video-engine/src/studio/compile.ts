@@ -1,7 +1,9 @@
 import {
   STYLE_PRESETS,
   TimelineSchema,
+  applyCueTimes,
   outputDimensions,
+  resolveCueTimes,
   paginateCaptions,
   type GenerationSettings,
   type Graphic,
@@ -10,8 +12,10 @@ import {
   type StudioTimings,
   type Timeline,
 } from '@vf/contracts';
+import { studioPreflight, type PreflightReport } from '../layout/preflight';
 import { buildSrt, type TimedWord } from '../timeline/captions';
 import type { SpokenWord } from './align';
+import type { DeterministicIssue } from '@vf/contracts';
 
 export interface SceneWindow {
   id: string;
@@ -22,6 +26,11 @@ export interface CompiledStudio {
   timeline: Timeline;
   timings: StudioTimings;
   srt: string;
+  /**
+   * Compose-time preflight: the timeline above is already corrected (caption anchors, graphic layout).
+   * `issues` is what is left; write `{ issues, report }` to `<studio_compose dir>/preflight.json`.
+   */
+  preflight: { issues: DeterministicIssue[]; report: PreflightReport } | null;
 }
 
 const FPS = 30;
@@ -34,6 +43,8 @@ export function compileStudioTimeline(input: {
   sceneDurations?: SceneWindow[];
   /** Measured or aligned words. When present, captions follow them instead of word length. */
   words?: SpokenWord[];
+  /** Run the deterministic layout preflight (caption anchors, collision corrections). Default true. */
+  preflight?: boolean;
 }): CompiledStudio {
   const aspect = input.settings.aspectRatio === 'source' ? '16:9' : input.settings.aspectRatio;
   const { width, height } = outputDimensions(aspect, 1920, 1080);
@@ -61,6 +72,14 @@ export function compileStudioTimeline(input: {
         const scene = input.plan.scenes.find((item) => item.id === window.id);
         return scene?.spokenText ? timeWords(scene.spokenText, window.startSec, window.endSec) : [];
       });
+  // Cue phrases resolve against the scene's own words: aligned words when the scene has any,
+  // otherwise the spoken text spread by word length over the scene window.
+  const cueWords = (window: { id: string; startSec: number; endSec: number }) => {
+    const inside = supplied.filter((w) => w.start >= window.startSec - 0.05 && w.start < window.endSec);
+    if (inside.length) return inside;
+    const scene = input.plan.scenes.find((item) => item.id === window.id);
+    return scene?.spokenText ? timeWords(scene.spokenText, window.startSec, window.endSec) : [];
+  };
   for (const word of spoken) {
     words.push({
       i: wordIndex,
@@ -127,7 +146,8 @@ export function compileStudioTimeline(input: {
             placement: 'center' as const,
           };
         }),
-    graphics: illustrated.map((graphic) => placeGraphic(graphic, windows, operations.has('transitions'))),
+    cast: input.plan.cast ?? [],
+    graphics: placeGraphics(illustrated, windows, operations.has('transitions'), cueWords),
     layout: 'single',
     transition: { style: illustrated.length && operations.has('transitions') ? 'fade' : 'none', fadeInOut: operations.has('transitions') },
     soundEffects: input.plan.soundEffects
@@ -136,28 +156,63 @@ export function compileStudioTimeline(input: {
     captions: { enabled: captionsOn && pages.length > 0, pages },
     showProgressBar: operations.has('animations'),
   });
+  const checked = input.preflight === false ? null : studioPreflight(null, timeline);
   return {
-    timeline,
+    timeline: checked ? TimelineSchema.parse(checked.timeline) : timeline,
     timings: { durationSec, scenes: windows, narration: [] },
     srt: buildSrt(words, rtl),
+    preflight: checked ? { issues: checked.issues, report: checked.report } : null,
   };
 }
 
-function placeGraphic(graphic: Graphic, windows: { id: string; startSec: number; endSec: number }[], fade: boolean) {
-  const window = windows.find((item) => item.id === graphic.id);
-  const start = window?.startSec ?? graphic.start;
-  const end = Math.max(start + 0.8, window?.endSec ?? graphic.end);
-  const { start: _start, end: _end, ...rest } = graphic;
-  return {
-    ...rest,
-    fromFrame: Math.round(start * FPS),
-    durationInFrames: Math.max(1, Math.round((end - start) * FPS)),
-    elements: fade ? fadeElements(rest.elements) : rest.elements,
-  };
+type Window = { id: string; startSec: number; endSec: number };
+type CueWords = (window: Window) => { text: string; start: number; end: number }[];
+
+/** Longest transition overlap, and its share of either scene. */
+const MAX_LEAD_SEC = 0.8;
+const MAX_LEAD_SHARE = 0.25;
+const DEFAULT_TRANSITION_SEC = 0.5;
+
+/**
+ * Places graphics on the timeline. Each graphic's scene length is its own window
+ * (`durationInFrames / fps`): the renderer, choreography and every layout check use that same value.
+ * Cue phrases get their times from the scene's words. A transition other than `cut` starts the graphic
+ * `leadInFrames` early, capped at 0.8 s and at 25% of either scene, and only when the scenes touch.
+ */
+function placeGraphics(graphics: Graphic[], windows: Window[], transitions: boolean, cueWords: CueWords) {
+  const placed = graphics.map((graphic) => {
+    const window = windows.find((item) => item.id === graphic.id);
+    const start = window?.startSec ?? graphic.start;
+    const end = Math.max(start + 0.8, window?.endSec ?? graphic.end);
+    const { start: _start, end: _end, ...rest } = graphic;
+    const durationInFrames = Math.max(1, Math.round((end - start) * FPS));
+    const cued = rest.cues?.length ? applyCueTimes(rest, resolveCueTimes(rest, cueWords(window ?? { id: graphic.id, startSec: start, endSec: end }), start, durationInFrames / FPS)) : rest;
+    return {
+      ...cued,
+      fromFrame: Math.round(start * FPS),
+      durationInFrames,
+      elements: transitions ? fadeElements(cued.elements) : cued.elements,
+    };
+  });
+  if (!transitions) return placed;
+  return placed.map((g, index) => {
+    const kind = g.transition?.kind;
+    if (!kind || kind === 'cut' || index === 0) return g;
+    const prev = placed
+      .filter((p) => p.fromFrame + p.durationInFrames <= g.fromFrame + 1 && p.fromFrame < g.fromFrame)
+      .sort((a, b) => b.fromFrame + b.durationInFrames - (a.fromFrame + a.durationInFrames))[0];
+    if (!prev || g.fromFrame - (prev.fromFrame + prev.durationInFrames) > 1) return g;
+    const want = Math.max(0, g.transition?.dur ?? DEFAULT_TRANSITION_SEC);
+    const sec = Math.min(want, MAX_LEAD_SEC, MAX_LEAD_SHARE * (g.durationInFrames / FPS), MAX_LEAD_SHARE * (prev.durationInFrames / FPS));
+    const leadInFrames = Math.min(g.fromFrame, Math.round(sec * FPS));
+    return leadInFrames > 0 ? { ...g, leadInFrames } : g;
+  });
 }
 
 function fadeElements(elements: Graphic['elements']): Graphic['elements'] {
   return elements.map((element) => {
+    // Elements with their own entrance (choreography) keep it; the scene fade is for older plans.
+    if (element.choreo?.enter) return element;
     if (element.type === 'group' || element.tracks.some((track) => track.prop === 'opacity') || element.tracks.length >= 6) return element;
     return {
       ...element,

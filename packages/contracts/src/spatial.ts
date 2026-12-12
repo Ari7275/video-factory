@@ -22,8 +22,8 @@
 
 import { cameraMatrix, choreoContext, evaluateChoreo, hasChoreo, DEFAULT_SCENE_SEC, type CameraState, type ChoreoState } from './choreography';
 import { sampleTrack, type GraphicElement, type GraphicTrackProp } from './graphics';
-import { objectAnchors } from './objects';
-import { measurePath, pointAlong, type PathTravel } from './path-geometry';
+import { objectAnchors, objectAspect } from './objects';
+import { measurePath, pointAlong, shapeAspect, type PathTravel } from './path-geometry';
 
 export type Link =
   | { kind: 'attach' | 'label'; target: string; anchor: string; dx: number; dy: number; selfAnchor: string }
@@ -219,6 +219,28 @@ export function fitAspect(x: number, y: number, w: number, h: number, aspect: nu
   return { x, y: y + (h - fh) / 2, w, h: fh };
 }
 
+/** The size an element settles at: the latest key of its `w`/`h` track, else the static value. */
+export function restingFraction(el: Pick<GraphicElement, 'w' | 'h' | 'tracks'>, prop: 'w' | 'h'): number {
+  let best: { t: number; v: number } | null = null;
+  for (const tr of el.tracks) {
+    if (tr.prop !== prop) continue;
+    for (const k of tr.keys) if (!best || k.t >= best.t) best = k;
+  }
+  return best ? best.v : el[prop];
+}
+
+/**
+ * Intrinsic width/height the element's drawing keeps, or null to fill its box. An explicit `aspect`
+ * wins; a known procedural object uses its drawing's aspect; an ellipse or ring authored with
+ * near-equal fractions is a circle. Decided from the resting size, so it never flips mid-animation.
+ * The renderer and the resolver must use this same rule, so anchors sit on the drawn shape.
+ */
+export function intrinsicAspect(el: Pick<GraphicElement, 'type' | 'w' | 'h' | 'tracks' | 'aspect' | 'asset'>): number | null {
+  if (el.type === 'line' || el.type === 'arrow') return null;
+  const explicit = el.aspect != null && el.aspect > 0 ? el.aspect : el.type === 'object' ? objectAspect(el.asset) : null;
+  return shapeAspect(el.type, restingFraction(el, 'w'), restingFraction(el, 'h'), explicit);
+}
+
 function track(el: GraphicElement, prop: GraphicTrackProp, t: number, fallback: number) {
   return sampleTrack(el.tracks, prop, t, fallback);
 }
@@ -355,8 +377,9 @@ export function resolveElements(elements: GraphicElement[], t: number, width: nu
     let scale = track(el, 'scale', t, 1);
     let opacity = Math.min(1, Math.max(0, track(el, 'opacity', t, el.opacity)));
     let draw = track(el, 'draw', t, 1);
-    if (!directed && el.aspect != null && el.aspect > 0 && w > 0 && h > 0) {
-      ({ x, y, w, h } = fitAspect(x, y, w, h, Math.min(20, Math.max(0.05, el.aspect))));
+    const intrinsic = directed ? null : intrinsicAspect(el);
+    if (intrinsic !== null && w > 0 && h > 0) {
+      ({ x, y, w, h } = fitAspect(x, y, w, h, intrinsic));
     }
     const parsed = parseLink(el.link);
     if (!parsed.ok) {

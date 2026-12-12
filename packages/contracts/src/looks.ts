@@ -3,6 +3,9 @@
  * They are optional. A graphic with no look keeps the previous renderer.
  */
 
+// The paint allowlist lives next to the looks that use it, and is exported through this module.
+export * from './paint';
+
 export const GRAPHIC_LOOKS = ['editorial', 'scientific', 'cinematic', 'infographic', 'minimal', 'product', 'playful'] as const;
 export type GraphicLookId = (typeof GRAPHIC_LOOKS)[number];
 

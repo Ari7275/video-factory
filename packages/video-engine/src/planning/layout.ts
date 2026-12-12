@@ -88,12 +88,25 @@ interface Box {
   h: number;
 }
 
-/** Frame box of an element at animation time t (0..1), including parent groups, motion and links. */
-export function elementFrameBox(el: GraphicElement, elements: GraphicElement[], t: number): Box {
+export interface FrameBoxOptions {
+  /** Output frame in pixels. Shapes that keep an intrinsic aspect (circles, objects) fit differently per frame. */
+  width?: number;
+  height?: number;
+  /** Scene length in seconds, for choreography timing. */
+  sceneSec?: number;
+}
+
+/**
+ * Frame box of an element at animation time t (0..1), including parent groups, motion and links,
+ * in fractions of the frame. Pass the real frame so aspect fitting matches the renderer.
+ */
+export function elementFrameBox(el: GraphicElement, elements: GraphicElement[], t: number, opts: FrameBoxOptions = {}): Box {
   const all = elements.some((e) => e.id === el.id) ? elements : [el, ...elements];
-  const node = resolveElements(all, t, 1, 1).get(el.id);
+  const W = opts.width && opts.width > 1 ? opts.width : 1;
+  const H = opts.height && opts.height > 1 ? opts.height : 1;
+  const node = resolveElements(all, t, W, H, opts.sceneSec && opts.sceneSec > 0 ? { sceneSec: opts.sceneSec } : undefined).get(el.id);
   if (!node?.valid) return { x: 0, y: 0, w: 0, h: 0 };
-  return node.frame;
+  return { x: node.frame.x / W, y: node.frame.y / H, w: node.frame.w / W, h: node.frame.h / H };
 }
 
 const SAMPLES = [0, 0.35, 0.7, 1];
@@ -137,6 +150,7 @@ export function fitGraphicsToSafeArea(
   const next = graphics.map((g) => {
     if (g.enabled === false) return g;
     const graphic: Graphic = { ...g, elements: g.elements.map((e) => ({ ...e, tracks: e.tracks.map((t) => ({ ...t, keys: t.keys.map((k) => ({ ...k })) })) })) };
+    const boxOpts: FrameBoxOptions = { width: frame.width, height: frame.height, sceneSec: g.end - g.start };
     for (const el of graphic.elements) {
       if (!isText(el)) continue;
       let worst = 0;
@@ -144,7 +158,7 @@ export function fitGraphicsToSafeArea(
       for (const t of SAMPLES) {
         const opacity = sampleTrack(el.tracks, 'opacity', t, el.opacity);
         if (opacity < 0.15) continue;
-        const box = elementFrameBox(el, graphic.elements, t);
+        const box = elementFrameBox(el, graphic.elements, t, boxOpts);
         const overflow = box.y + box.h - limit;
         if (overflow > worst) {
           worst = overflow;
@@ -153,14 +167,14 @@ export function fitGraphicsToSafeArea(
       }
       if (worst <= 0.004) continue;
       const parent = el.parent ? graphic.elements.find((e) => e.id === el.parent) : undefined;
-      const parentBox = parent ? elementFrameBox(parent, graphic.elements, worstT) : { x: 0, y: 0, w: 1, h: 1 };
+      const parentBox = parent ? elementFrameBox(parent, graphic.elements, worstT, boxOpts) : { x: 0, y: 0, w: 1, h: 1 };
       const dy = worst / Math.max(0.05, parentBox.h);
       shiftElementY(el, dy);
       const still = Math.max(
         ...SAMPLES.map((t) => {
           const opacity = sampleTrack(el.tracks, 'opacity', t, el.opacity);
           if (opacity < 0.15) return 0;
-          const box = elementFrameBox(el, graphic.elements, t);
+          const box = elementFrameBox(el, graphic.elements, t, boxOpts);
           return box.y + box.h - limit;
         }),
       );

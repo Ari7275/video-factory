@@ -72,7 +72,8 @@ export function Captions({ pages, preset, rtl, motion, overlays, plate = false }
     if (prevAnchor !== layout.anchor) {
       const before = layoutCaptionPage(prev, f, preset, plate, prevAnchor);
       const from = before.rect.y + before.rect.h / 2;
-      centerY = interpolate(frame - page.fromFrame, [0, Math.max(1, ANCHOR_EASE_SEC * fps)], [from, centerY], {
+      // A long jump (bottom to top) cuts instead of sliding across the picture it is avoiding.
+      if (Math.abs(from - centerY) < height * 0.12) centerY = interpolate(frame - page.fromFrame, [0, Math.max(1, ANCHOR_EASE_SEC * fps)], [from, centerY], {
         extrapolateLeft: 'clamp',
         extrapolateRight: 'clamp',
         easing: Easing.out(Easing.cubic),

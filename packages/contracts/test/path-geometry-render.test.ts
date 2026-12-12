@@ -61,7 +61,13 @@ describe('shape fitting', () => {
   it('treats equal authored fractions of an ellipse or ring as a circle', () => {
     expect(shapeAspect('ellipse', 0.3, 0.3)).toBe(1);
     expect(shapeAspect('ring', 0.3, 0.305)).toBe(1);
-    expect(shapeAspect('ellipse', 0.36, 0.38)).toBeNull();
+    // Wave 2: near-equal fractions (within 15%) are authored circles, even in portrait (gravity baseline).
+    expect(shapeAspect('ellipse', 0.36, 0.38)).toBe(1);
+    expect(shapeAspect('ellipse', 0.29, 0.34)).toBe(1);
+    expect(shapeAspect('ring', 0.46, 0.5)).toBe(1);
+    // A clearly oval shape still fills its box.
+    expect(shapeAspect('ellipse', 0.3, 0.4)).toBeNull();
+    expect(shapeAspect('ellipse', 0.6, 0.2)).toBeNull();
     expect(shapeAspect('rect', 0.3, 0.3)).toBeNull();
   });
 

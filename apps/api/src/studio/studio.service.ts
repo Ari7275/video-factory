@@ -20,7 +20,7 @@ import {
   type StudioStateDto,
 } from '@vf/contracts';
 import { probeMedia } from '@vf/media-processing';
-import { ProjectEntity, RenderJobEntity, VideoVersionEntity } from '../entities';
+import { ProjectEntity, RenderJobEntity, SourceMediaEntity, VideoVersionEntity } from '../entities';
 import { notFound } from '../common/errors';
 import { sha256File } from '../common/hash';
 import { WorkspaceService } from '../common/workspace.service';
@@ -135,6 +135,7 @@ export class StudioService {
   async savePlan(versionId: string, planInput: unknown) {
     const base = await this.version(versionId);
     const project = await this.project(base.projectId);
+    await this.assertStudio(project.id);
     await this.assertIdle(project.id);
     const plan = StudioPlanSchema.parse(planInput);
     const child = await this.createVersion(project, base.id, 'Scene edits');
@@ -152,6 +153,7 @@ export class StudioService {
   async rerender(versionId: string, review: Exclude<StudioReviewMode, 'ai'>, planInput?: unknown) {
     const base = await this.version(versionId);
     const project = await this.project(base.projectId);
+    await this.assertStudio(project.id);
     await this.assertIdle(project.id);
     let plan: StudioPlan;
     if (planInput !== undefined && planInput !== null) {
@@ -193,6 +195,18 @@ export class StudioService {
     if (!existsSync(file)) return [];
     const parsed = JSON.parse(await readFile(file, 'utf8')) as unknown;
     return Array.isArray(parsed) ? parsed.map((asset) => StudioAssetSchema.parse(asset)) : [];
+  }
+
+  /**
+   * Storyboard edits and zero-AI re-renders exist only for studio projects (a creative brief and no
+   * source recording). A footage project's version would otherwise get a studio job it cannot run.
+   */
+  private async assertStudio(projectId: string) {
+    const source = await this.db.getRepository(SourceMediaEntity).findOneBy({ projectId });
+    const brief = existsSync(path.join(this.dir(projectId), 'brief.json'));
+    if (source || !brief) {
+      throw new BadRequestException('Scene edits and re-renders without AI are only for videos made in the studio. This project edits an uploaded video: make a new version from it instead.');
+    }
   }
 
   private async assertIdle(projectId: string) {

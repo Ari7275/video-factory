@@ -49,7 +49,7 @@ import {
   type MediaTools,
 } from '@vf/media-processing';
 import { isModelPresent, modelPath, transcribeWithWhisper } from '@vf/transcription';
-import { alignScriptToSpeech, compileStudioTimeline, getBundle, motionLibraryHash, planStudioLocal, planStudioWithProvider, renderTimelineVideo } from '@vf/video-engine';
+import { StudioPlanIngestError, alignScriptToSpeech, compileStudioTimeline, getBundle, motionLibraryHash, planStudioLocal, planStudioWithProvider, renderTimelineVideo } from '@vf/video-engine';
 import { claimAiCall, guardJobTokens } from './ai-session';
 import { reviewStudioPicture } from './studio-review';
 import type { UsageService } from '../usage/usage.service';
@@ -198,6 +198,8 @@ export async function runStudioJob(args: StudioRunArgs): Promise<void> {
       title: project.name,
       prompt: hashText(readFileSync(path.join(ws.promptsDir, 'studio-plan.md'), 'utf8')),
       override: existsSync(overridePath) ? await fileHash(overridePath) : null,
+      // The plan's operations follow the captions switch.
+      captions: version.settings.operations.captions !== 'off',
     },
     async (dir) => {
       const sections = StudioSectionsDocumentSchema.parse(JSON.parse(await readFile(path.join(ingested.dir, 'sections.json'), 'utf8')));
@@ -243,11 +245,7 @@ export async function runStudioJob(args: StudioRunArgs): Promise<void> {
           });
           plan = result.plan;
         } catch (error) {
-          if (error instanceof AiProviderError) {
-            throw new StageError(error.code, error.message, error.hint, error.retryable);
-          }
-          const message = error instanceof Error ? error.message : 'The planner response could not be used.';
-          throw new StageError('STUDIO_PLAN_INVALID', message, 'Try the video again. A failed attempt still counts toward the budget.', true);
+          throw studioPlanFailure(error);
         }
         provider = 'provider';
         illustrated = plan.graphics.length;
@@ -263,6 +261,7 @@ export async function runStudioJob(args: StudioRunArgs): Promise<void> {
           mode: brief.mode,
           music: brief.music,
           recordingDurationSec: recording ? Math.max(...sections.sections.map((section) => section.endSec ?? 0)) : null,
+          captions: version.settings.operations.captions !== 'off',
         });
         plan = result.plan;
         truncated = result.truncated;
@@ -314,6 +313,8 @@ export async function runStudioJob(args: StudioRunArgs): Promise<void> {
       aspect: version.settings.aspectRatio,
       style: version.settings.style,
       intensity: version.settings.animationIntensity,
+      // Burned-in captions follow the switch, and compile reads it from the settings.
+      captions: version.settings.operations.captions,
       music: brief.music,
       audience: brief.audience,
     },
@@ -354,6 +355,7 @@ export async function runStudioJob(args: StudioRunArgs): Promise<void> {
         narration: mix ? [{ src: mix, startSec: 0, durationSec }] : [],
       };
       await writeJson(dir, 'timeline.json', compiled.timeline);
+      if (compiled.preflight) await writeJson(dir, 'preflight.json', compiled.preflight);
       await writeJson(dir, 'studio-timings.json', timings);
       if (compiled.srt.trim()) await writeFile(path.join(dir, 'captions.srt'), compiled.srt);
       return { durationSec, width: compiled.timeline.width, height: compiled.timeline.height, mix, captions: compiled.srt.trim() ? 'captions.srt' : null, graphics: compiled.timeline.graphics.length, alignment: beats.alignment };
@@ -420,6 +422,7 @@ export async function runStudioJob(args: StudioRunArgs): Promise<void> {
         log: (message) => args.log('studio_review', 'info', message),
         mode: reviewMode,
         issues: await readPreflightIssues(path.join(composed.dir, 'preflight.json')),
+        preflighted: existsSync(path.join(composed.dir, 'preflight.json')),
       });
       return {
         skipped: result.quality.state === 'unavailable' ? result.quality.summary : undefined,
@@ -511,8 +514,23 @@ export async function runStudioJob(args: StudioRunArgs): Promise<void> {
 /**
  * Studio stage versions. Bump one when its behaviour changes so cached outputs are not reused.
  * plan 3, compose 3, review 2, render 3: Phase 7 (compile changes, risk-driven review with rollback).
+ * plan 4, compose 4, review 3, render 4: Phase 7 wave 2 (ingest keeps silent scenes and the cast, plan
+ * honors the captions switch, resolver fits circles and objects, caption-safe fit uses the real style and plate).
  */
-export const STUDIO_STAGE_VERSIONS = { ingest: 1, plan: 3, narrate: 3, compose: 3, review: 2, render: 3 } as const;
+export const STUDIO_STAGE_VERSIONS = { ingest: 1, plan: 4, narrate: 3, compose: 5, review: 4, render: 5 } as const;
+
+/**
+ * The user-facing error for a failed provider storyboard, keeping the code, hint and retry advice.
+ * Cancellation and budget errors (thrown by the attempt guards) pass through unchanged.
+ */
+export function studioPlanFailure(error: unknown): Error {
+  if (error instanceof StageError || error instanceof CancelledError) return error;
+  if (error instanceof AiProviderError) return new StageError(error.code, error.message, error.hint, error.retryable);
+  // The response arrived but could not become a storyboard (nothing usable, or no picture could be drawn).
+  if (error instanceof StudioPlanIngestError) return new StageError(error.code, error.message, error.hint, error.retryable);
+  const message = error instanceof Error ? error.message : 'The planner response could not be used.';
+  return new StageError('STUDIO_PLAN_INVALID', message, 'Try the video again. A failed attempt still counts toward the budget.', true);
+}
 
 /** Written next to a version's plan override by a zero-AI re-render. */
 export const STUDIO_RERENDER_FILE = 'studio-rerender.json';
