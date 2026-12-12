@@ -46,6 +46,7 @@ everything that affects the output. Missing inputs cause stale cache hits.
   prompt and the validator, and by adding a component in `motion-library/src/scenes.tsx`. Do not
   render AI-generated code.
 - Source media is immutable, and every revision or manual edit creates a new `VideoVersion`.
+- Any change that affects content creation modes, user-facing input fields, generation settings, narration, creative planning, graphics, rendering, AI usage, or relevant product limitations must include a corresponding update to CONTENT_CREATION_GUIDE.md in the same change. Updating this guide is part of the Definition of Done. The guide must reflect actual implemented behavior, not planned functionality.
 
 ## Conventions
 
